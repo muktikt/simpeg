@@ -2258,6 +2258,12 @@ class ApiPegawaiController extends Controller
     public function pengumuman(Request $request)
     {
         $pegawai = $request->attributes->get('auth_user');
+        if (! $pegawai) {
+            $xNik = $request->header('X-NIK') ?: $request->header('X-Nik') ?: $request->header('x-nik') ?: $request->query('nik');
+            if (! empty($xNik)) {
+                $pegawai = DB::table('pegawai')->where('nik', (string) $xNik)->first();
+            }
+        }
 
         try {
             $list = DB::table('pengumuman')
@@ -2283,18 +2289,48 @@ class ApiPegawaiController extends Controller
                             ->exists();
                     }
 
+                    $lampiranUrl = null;
+                    if (! empty($p->lampiran_url)) {
+                        $lampiranUrl = (str_starts_with($p->lampiran_url, 'http://') || str_starts_with($p->lampiran_url, 'https://'))
+                            ? $p->lampiran_url
+                            : url($p->lampiran_url);
+                    }
+
+                    // Parse target_roles (bisa berupa format array PostgreSQL {a,b,c} atau JSON)
+                    $targetRoles = [];
+                    if (! empty($p->target_roles)) {
+                        if (is_array($p->target_roles)) {
+                            $targetRoles = $p->target_roles;
+                        } else {
+                            $cleanRoles = trim((string) $p->target_roles, '{}[]');
+                            if (! empty($cleanRoles)) {
+                                $targetRoles = array_map(function ($r) {
+                                    return trim($r, " \t\n\r\0\x0B\"'");
+                                }, explode(',', $cleanRoles));
+                            }
+                        }
+                    }
+
                     return [
                         'id' => $p->id,
                         'judul' => $p->judul,
                         'isi' => $p->isi,
-                        'prioritas' => (bool) ($p->prioritas ?? false),
+                        'prioritas' => ($p->prioritas === true || $p->prioritas === 1 || $p->prioritas === 'penting' || $p->prioritas === '1') ? 'penting' : 'umum',
                         'is_pinned' => (bool) ($p->disematkan ?? false),
-                        'tgl_publikasi' => !empty($p->terbit_pada) ? substr((string) $p->terbit_pada, 0, 10) : substr((string) $p->created_at, 0, 10),
+                        'disematkan' => (bool) ($p->disematkan ?? false),
+                        'aktif' => (bool) ($p->aktif ?? true),
+                        'tgl_publikasi' => ! empty($p->terbit_pada) ? substr((string) $p->terbit_pada, 0, 10) : substr((string) $p->created_at, 0, 10),
+                        'terbit_pada' => $p->terbit_pada,
+                        'kedaluwarsa_pada' => $p->kedaluwarsa_pada,
+                        'target_roles' => $targetRoles,
                         'penulis' => $p->pembuat ?? 'Admin SDM',
-                        'lampiran_url' => $p->lampiran_url ?? null,
+                        'pembuat' => $p->pembuat ?? 'Admin SDM',
+                        'pembuat_id' => $p->pembuat_id ?? null,
+                        'lampiran_url' => $lampiranUrl,
                         'lampiran_nama' => $p->lampiran_nama ?? null,
                         'is_read' => $isRead,
                         'created_at' => $p->created_at,
+                        'updated_at' => $p->updated_at ?? null,
                     ];
                 });
 
@@ -2317,8 +2353,17 @@ class ApiPegawaiController extends Controller
     public function markPengumumanRead(Request $request, $id)
     {
         $pegawai = $this->getPegawaiByRequest($request);
-        if ($resp = $this->checkPegawaiAccess($pegawai)) {
-            return $resp;
+        if (! $pegawai) {
+            $xNik = $request->header('X-NIK') ?: $request->header('X-Nik') ?: $request->header('x-nik') ?: $request->query('nik');
+            if (! empty($xNik)) {
+                $pegawai = DB::table('pegawai')->where('nik', (string) $xNik)->first();
+            }
+        }
+        if (! $pegawai) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Identitas pegawai tidak ditemukan.',
+            ], 401);
         }
 
         try {
