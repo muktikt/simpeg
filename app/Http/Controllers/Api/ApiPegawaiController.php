@@ -2437,8 +2437,6 @@ class ApiPegawaiController extends Controller
                 $filePath = public_path('storage/' . $safePath);
             } elseif (file_exists(public_path($safePath))) {
                 $filePath = public_path($safePath);
-            } elseif (file_exists(public_path('logo-pdam.png')) && preg_match('/\.(png|jpe?g|webp|gif)$/i', $safePath)) {
-                $filePath = public_path('logo-pdam.png');
             } else {
                 return response()->json(['message' => 'Berkas tidak ditemukan.'], 404);
             }
