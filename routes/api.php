@@ -37,6 +37,8 @@ Route::prefix('v1')->group(function () {
         // Sanksi & Prestasi
         Route::get('/sanksi', [ApiPegawaiController::class, 'sanksi']);
         Route::get('/prestasi', [ApiPegawaiController::class, 'prestasi']);
+        Route::get('/sk-sanksi', [ApiPegawaiController::class, 'getSkSanksi']);
+        Route::post('/sk-sanksi', [ApiPegawaiController::class, 'storeSkSanksi']);
 
         // Pengajuan Cuti & Lembur
         Route::get('/cuti', [ApiPegawaiController::class, 'getCuti']);

@@ -1080,6 +1080,117 @@ class ApiPegawaiController extends Controller
     }
 
     /**
+     * Data SK Sanksi (Penerbitan SK oleh SDM)
+     */
+    public function getSkSanksi(Request $request)
+    {
+        $query = DB::table('sk_sanksi')->orderByDesc('created_at');
+        if ($request->has('pengaduan_id')) {
+            $query->where('pengaduan_id', $request->query('pengaduan_id'));
+        }
+        if ($request->has('nik')) {
+            $query->where('nik', $request->query('nik'));
+        }
+        $rows = $query->get()->map(function ($r) {
+            $arr = (array) $r;
+            if (isset($arr['dokumen']) && is_string($arr['dokumen'])) {
+                $arr['dokumen'] = json_decode($arr['dokumen'], true) ?? [];
+            }
+            return $arr;
+        });
+
+        // Jika pengaduan_id dicari tapi belum ada di sk_sanksi, cek fallback di pengaduan_pegawai
+        if ($rows->isEmpty() && $request->has('pengaduan_id')) {
+            $pId = $request->query('pengaduan_id');
+            $pRow = DB::table('pengaduan_pegawai')->where('id', $pId)->first();
+            if ($pRow && (!empty($pRow->nomor_surat_putusan) || (!empty($pRow->catatan_sdm) && str_contains($pRow->catatan_sdm, 'SK ')))) {
+                $nomorSk = $pRow->nomor_surat_putusan;
+                $jenisSanksi = $pRow->jenis_sanksi ?: 'Sanksi Disiplin';
+                if (empty($nomorSk) && !empty($pRow->catatan_sdm)) {
+                    if (preg_match('/SK[-A-Za-z0-9]+/i', $pRow->catatan_sdm, $m)) {
+                        $nomorSk = $m[0];
+                    }
+                }
+                $terlaporNik = $pRow->nik_pelaku ?: ($pRow->nik ?: '-');
+                $terlaporNama = $pRow->pihak_terlapor ?: ($pRow->nama_pegawai ?: '-');
+                $skDokumen = [];
+                if (!empty($pRow->file_surat_putusan)) {
+                    $skDokumen['sk'] = [$pRow->file_surat_putusan];
+                }
+                $synth = [
+                    'id' => (int) $pId,
+                    'nomor_sk' => $nomorSk ?: ('SK-' . date('Ym') . '-' . $pId),
+                    'pengaduan_id' => (int) $pId,
+                    'pegawai_id' => $pRow->executor_id ?? null,
+                    'nik' => $terlaporNik,
+                    'nama_pegawai' => $terlaporNama,
+                    'jenis_sanksi' => $jenisSanksi,
+                    'tingkat' => 'Sedang',
+                    'jabatan_lama' => $pRow->jabatan_pelaku ?: null,
+                    'jabatan_baru' => null,
+                    'golongan_lama' => $pRow->golongan ?: null,
+                    'golongan_baru' => null,
+                    'nominal_penurunan_gaji' => 0,
+                    'tanggal_berlaku' => $pRow->tanggal_surat_putusan ?: ($pRow->updated_at ?: now()->toIso8601String()),
+                    'ringkasan_pelanggaran' => $pRow->catatan_sdm ?: $pRow->judul,
+                    'validasi_lisan_dirut' => false,
+                    'disetujui_oleh' => 'Direktur Utama',
+                    'tanggal_persetujuan_dirut' => null,
+                    'dokumen' => $skDokumen,
+                    'diterbitkan_oleh' => 'Bagian SDM',
+                    'created_at' => $pRow->updated_at ?: now()->toIso8601String(),
+                ];
+                $rows = collect([$synth]);
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => $rows,
+        ]);
+    }
+
+    public function storeSkSanksi(Request $request)
+    {
+        $now = now();
+        $dokumen = $request->input('dokumen');
+        if (is_array($dokumen)) {
+            $dokumen = json_encode($dokumen);
+        }
+
+        $pengaduanId = $request->input('pengaduan_id');
+        $nomorSk = $request->input('nomor_sk') ?: ('SK-' . date('Ym') . '-' . rand(100, 999));
+
+        $id = DB::table('sk_sanksi')->insertGetId([
+            'nomor_sk' => $nomorSk,
+            'pengaduan_id' => $pengaduanId,
+            'pegawai_id' => $request->input('pegawai_id'),
+            'nik' => $request->input('nik') ?: '-',
+            'nama_pegawai' => $request->input('nama_pegawai') ?: '-',
+            'jenis_sanksi' => $request->input('jenis_sanksi') ?: 'Sanksi Disiplin',
+            'tingkat' => $request->input('tingkat') ?: 'Sedang',
+            'jabatan_lama' => $request->input('jabatan_lama'),
+            'jabatan_baru' => $request->input('jabatan_baru'),
+            'golongan_lama' => $request->input('golongan_lama'),
+            'golongan_baru' => $request->input('golongan_baru'),
+            'nominal_penurunan_gaji' => (int) ($request->input('nominal_penurunan_gaji') ?? 0),
+            'tanggal_berlaku' => $request->input('tanggal_berlaku') ?: $now->toDateString(),
+            'ringkasan_pelanggaran' => $request->input('ringkasan_pelanggaran'),
+            'validasi_lisan_dirut' => (bool) ($request->input('validasi_lisan_dirut') ?? false),
+            'disetujui_oleh' => $request->input('disetujui_oleh') ?: 'Direktur Utama',
+            'dokumen' => $dokumen,
+            'diterbitkan_oleh' => $request->input('diterbitkan_oleh') ?: 'Bagian SDM',
+            'created_at' => $now,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'SK Sanksi berhasil disimpan ke database',
+            'data' => ['id' => $id],
+        ]);
+    }
+
+    /**
      * Data Prestasi Pegawai
      */
     public function prestasi(Request $request)
@@ -1925,6 +2036,48 @@ class ApiPegawaiController extends Controller
         }
 
         DB::table('pengaduan_pegawai')->where('id', $id)->update($updateData);
+
+        if (!empty($updateData['nomor_surat_putusan'])) {
+            try {
+                $pRow = DB::table('pengaduan_pegawai')->where('id', $id)->first();
+                $terlaporNik = $pRow->nik_pelaku ?? $pRow->nik;
+                $terlaporNama = $pRow->pihak_terlapor ?? $pRow->nama_pegawai;
+                $peg = null;
+                if (!empty($terlaporNik)) {
+                    $peg = DB::table('pegawai')->where('nik', $terlaporNik)->first();
+                }
+                if (!$peg && !empty($terlaporNama)) {
+                    $peg = DB::table('pegawai')->where('name', 'ilike', '%' . $terlaporNama . '%')->first();
+                }
+
+                $existingSk = DB::table('sk_sanksi')->where('pengaduan_id', $id)->first();
+                $skPayload = [
+                    'nomor_sk' => $updateData['nomor_surat_putusan'],
+                    'pengaduan_id' => $id,
+                    'pegawai_id' => $peg->id ?? null,
+                    'nik' => $peg->nik ?? $terlaporNik ?? '-',
+                    'nama_pegawai' => $peg->name ?? $terlaporNama ?? '-',
+                    'jenis_sanksi' => $updateData['jenis_sanksi'] ?? 'Sanksi Disiplin',
+                    'jabatan_lama' => $peg->jabatan ?? ($pRow->jabatan_pelaku ?: '-'),
+                    'golongan_lama' => $peg->golongan ?? ($pRow->golongan ?: '-'),
+                    'tanggal_berlaku' => $updateData['tanggal_surat_putusan'] ?? $now->toDateString(),
+                    'ringkasan_pelanggaran' => $updateData['catatan_sdm'] ?? "{$pRow->judul} ({$pRow->nomor_pengaduan})",
+                    'dokumen' => json_encode([
+                        'sk' => !empty($updateData['file_surat_putusan']) ? [$updateData['file_surat_putusan']] : []
+                    ]),
+                    'diterbitkan_oleh' => $oleh,
+                    'created_at' => $now,
+                ];
+
+                if ($existingSk) {
+                    DB::table('sk_sanksi')->where('id', $existingSk->id)->update($skPayload);
+                } else {
+                    DB::table('sk_sanksi')->insert($skPayload);
+                }
+            } catch (\Exception $e) {
+                \Illuminate\Support\Facades\Log::warning('Sinkronisasi sk_sanksi api gagal: ' . $e->getMessage());
+            }
+        }
 
         DB::table('riwayat_status_pengaduan')->insert([
             'pengaduan_id' => $id,
