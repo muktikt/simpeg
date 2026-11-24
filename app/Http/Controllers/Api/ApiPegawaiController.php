@@ -373,6 +373,7 @@ class ApiPegawaiController extends Controller
         $pendidikan = DB::table('pendidikan')->where('pegawai_id', $pegawai->id)->get();
         $riwayatGol = DB::table('riwayat_golongan')->where('pegawai_id', $pegawai->id)->get();
         $riwayatJab = DB::table('riwayat_jabatan')->where('pegawai_id', $pegawai->id)->get();
+        $prestasi = DB::table('prestasi')->where('pegawai_id', $pegawai->id)->orderByDesc('id')->get();
 
         return response()->json([
             'success' => true,
@@ -396,6 +397,7 @@ class ApiPegawaiController extends Controller
                 'pendidikan' => $pendidikan,
                 'riwayat_golongan' => $riwayatGol,
                 'riwayat_jabatan' => $riwayatJab,
+                'prestasi' => $prestasi,
             ],
         ]);
     }
@@ -1202,8 +1204,28 @@ class ApiPegawaiController extends Controller
 
         $data = DB::table('prestasi')
             ->where('pegawai_id', $pegawai->id)
-            ->orderByDesc('created_at')
-            ->get();
+            ->orderByDesc('tanggal')
+            ->orderByDesc('id')
+            ->get()
+            ->map(function ($r) {
+                $arr = (array) $r;
+                $cleanDesc = $arr['keterangan'] ?? '-';
+                $meta = null;
+                if (! empty($arr['keterangan']) && str_starts_with(trim($arr['keterangan']), '{')) {
+                    $dec = json_decode($arr['keterangan'], true);
+                    if (is_array($dec)) {
+                        $meta = $dec;
+                        if (! empty($dec['desc'])) {
+                            $cleanDesc = $dec['desc'];
+                        } elseif (! empty($dec['karya'])) {
+                            $cleanDesc = 'Karya: ' . $dec['karya'];
+                        }
+                    }
+                }
+                $arr['keterangan_bersih'] = $cleanDesc;
+                $arr['meta'] = $meta;
+                return $arr;
+            });
 
         return response()->json([
             'success' => true,
