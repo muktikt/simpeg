@@ -198,8 +198,9 @@ class PengumumanController extends Controller
         if ($request->hasFile('lampiran')) {
             $file = $request->file('lampiran');
             $lampiranNama = $file->getClientOriginalName();
+            Storage::disk('public')->makeDirectory('pengumuman');
             $path = $file->store('pengumuman', 'public');
-            $lampiranUrl = Storage::url($path);
+            $lampiranUrl = '/storage/' . ltrim($path, '/');
         }
 
         $terbitPada = !empty($validated['terbit_pada']) 
@@ -297,8 +298,9 @@ class PengumumanController extends Controller
         if ($request->hasFile('lampiran')) {
             $file = $request->file('lampiran');
             $lampiranNama = $file->getClientOriginalName();
+            Storage::disk('public')->makeDirectory('pengumuman');
             $path = $file->store('pengumuman', 'public');
-            $lampiranUrl = Storage::url($path);
+            $lampiranUrl = '/storage/' . ltrim($path, '/');
         } elseif ($request->boolean('hapus_lampiran')) {
             $lampiranUrl = null;
             $lampiranNama = null;

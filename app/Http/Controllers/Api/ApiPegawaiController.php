@@ -2313,9 +2313,15 @@ class ApiPegawaiController extends Controller
 
                     $lampiranUrl = null;
                     if (! empty($p->lampiran_url)) {
-                        $lampiranUrl = (str_starts_with($p->lampiran_url, 'http://') || str_starts_with($p->lampiran_url, 'https://'))
-                            ? $p->lampiran_url
-                            : url($p->lampiran_url);
+                        $rawPath = (string) $p->lampiran_url;
+                        if (str_contains($rawPath, '/storage/')) {
+                            $subPath = ltrim(substr($rawPath, strpos($rawPath, '/storage/') + strlen('/storage/')), '/');
+                            $lampiranUrl = url('/api/v1/storage/' . $subPath);
+                        } elseif (str_starts_with($rawPath, 'http://') || str_starts_with($rawPath, 'https://')) {
+                            $lampiranUrl = $rawPath;
+                        } else {
+                            $lampiranUrl = url('/api/v1/storage/' . ltrim($rawPath, '/'));
+                        }
                     }
 
                     // Parse target_roles (bisa berupa format array PostgreSQL {a,b,c} atau JSON)
@@ -2406,5 +2412,37 @@ class ApiPegawaiController extends Controller
         } catch (\Throwable $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * Layanan penyajian berkas penyimpanan publik dengan header CORS lengkap
+     * untuk mencegah kendala blokir cross-origin pada Flutter Web & Mobile.
+     */
+    public function serveStorageFile(string $path)
+    {
+        $safePath = ltrim(str_replace(['../', '..\\'], '', $path), '/\\');
+        $filePath = storage_path('app/public/' . $safePath);
+
+        if (! file_exists($filePath)) {
+            if (file_exists(public_path('storage/' . $safePath))) {
+                $filePath = public_path('storage/' . $safePath);
+            } elseif (file_exists(public_path($safePath))) {
+                $filePath = public_path($safePath);
+            } elseif (file_exists(public_path('logo-pdam.png')) && preg_match('/\.(png|jpe?g|webp|gif)$/i', $safePath)) {
+                $filePath = public_path('logo-pdam.png');
+            } else {
+                return response()->json(['message' => 'Berkas tidak ditemukan.'], 404);
+            }
+        }
+
+        $mimeType = mime_content_type($filePath) ?: 'application/octet-stream';
+
+        return response()->file($filePath, [
+            'Access-Control-Allow-Origin' => '*',
+            'Access-Control-Allow-Methods' => 'GET, OPTIONS',
+            'Access-Control-Allow-Headers' => '*',
+            'Content-Type' => $mimeType,
+            'Cache-Control' => 'public, max-age=86400',
+        ]);
     }
 }

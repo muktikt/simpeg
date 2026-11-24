@@ -10,8 +10,9 @@ use App\Http\Controllers\Api\ApiPegawaiController;
 */
 
 Route::prefix('v1')->group(function () {
-    // 1. Auth API Publik (dilindungi Rate Limiter / Throttling)
+    // 1. Auth API Publik & Asset Serving (dilindungi Rate Limiter / Throttling)
     Route::post('/login', [ApiPegawaiController::class, 'login'])->middleware('throttle:5,1');
+    Route::get('/storage/{path}', [ApiPegawaiController::class, 'serveStorageFile'])->where('path', '.*');
 
     // 2. Seluruh Endpoint Operasional Wajib Terautentikasi Token Pegawai
     Route::middleware('api.key')->group(function () {
