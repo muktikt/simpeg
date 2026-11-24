@@ -2418,9 +2418,18 @@ class ApiPegawaiController extends Controller
      * Layanan penyajian berkas penyimpanan publik dengan header CORS lengkap
      * untuk mencegah kendala blokir cross-origin pada Flutter Web & Mobile.
      */
-    public function serveStorageFile(string $path)
+    public function serveStorageFile(Request $request, string $path)
     {
+        if ($request->isMethod('OPTIONS')) {
+            return response('', 204, [
+                'Access-Control-Allow-Origin' => '*',
+                'Access-Control-Allow-Methods' => 'GET, HEAD, OPTIONS',
+                'Access-Control-Allow-Headers' => '*',
+            ]);
+        }
+
         $safePath = ltrim(str_replace(['../', '..\\'], '', $path), '/\\');
+        $safePath = preg_replace('#^(api/v1/|storage/)+#i', '', $safePath);
         $filePath = storage_path('app/public/' . $safePath);
 
         if (! file_exists($filePath)) {
@@ -2439,7 +2448,7 @@ class ApiPegawaiController extends Controller
 
         return response()->file($filePath, [
             'Access-Control-Allow-Origin' => '*',
-            'Access-Control-Allow-Methods' => 'GET, OPTIONS',
+            'Access-Control-Allow-Methods' => 'GET, HEAD, OPTIONS',
             'Access-Control-Allow-Headers' => '*',
             'Content-Type' => $mimeType,
             'Cache-Control' => 'public, max-age=86400',
