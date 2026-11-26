@@ -1028,6 +1028,26 @@ class PotonganKeuController extends Controller
             $this->syncToPayroll($row);
         }
 
+        try {
+            if ($affectedRows->isNotEmpty() && class_exists(\App\Services\OneSignalService::class)) {
+                $pegIds = $affectedRows->pluck('pegawai_id')->filter()->unique()->values()->all();
+                $niks = ! empty($pegIds)
+                    ? \Illuminate\Support\Facades\DB::table('pegawai')->whereIn('id', $pegIds)->pluck('nik')->filter()->unique()->values()->all()
+                    : [];
+                if (! empty($niks)) {
+                    $label = $this->tipeLabels[$tipe] ?? ucfirst($tipe);
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $niks,
+                        "Potongan {$label} Diterbitkan",
+                        "Data potongan {$label} Anda telah disahkan oleh Keuangan dan disinkronkan ke slip payroll.",
+                        ['type' => 'payroll']
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('OneSignal push potongan failed: ' . $e->getMessage());
+        }
+
         $msg = "{$affectedCount} data potongan {$this->tipeLabels[$tipe]} berhasil diterbitkan secara sah dan final di database.";
 
         if ($request->wantsJson() || $request->ajax()) {

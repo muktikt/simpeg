@@ -93,6 +93,37 @@ class PegawaiDetailController extends Controller
         return $pegawai['db_id'] ?? null;
     }
 
+    protected function notifyDetailUpdate(int $pegawaiId, ?string $dbPegawaiId, string $type, bool $isUpdate = false): void
+    {
+        try {
+            if (! class_exists(\App\Services\OneSignalService::class)) {
+                return;
+            }
+            $targetNik = null;
+            if ($dbPegawaiId) {
+                $targetNik = \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $dbPegawaiId)->value('nik');
+            }
+            if (! $targetNik) {
+                $pegawaiList = app(PegawaiController::class)->all();
+                $pegawai = collect($pegawaiList)->first(fn ($p) => (int) ($p['id'] ?? 0) === $pegawaiId);
+                $targetNik = $pegawai['nik'] ?? null;
+            }
+            if (! $targetNik) {
+                return;
+            }
+            $label = self::fieldConfig($type)['title'] ?? ucfirst($type);
+            $aksi = $isUpdate ? 'diperbarui' : 'ditambahkan';
+            \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                (string) $targetNik,
+                "Pembaruan {$label}",
+                "{$label} Anda telah {$aksi} oleh SDM. Silakan cek di menu Profil SIMPEG.",
+                ['type' => $type]
+            );
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("OneSignal detail $type failed: " . $e->getMessage());
+        }
+    }
+
     public function store(Request $request, int $pegawaiId, string $type)
     {
         $this->validateType($type);
@@ -158,6 +189,8 @@ class PegawaiDetailController extends Controller
         \Illuminate\Support\Facades\Cache::forget('pegawai_master_cache');
         \Illuminate\Support\Facades\Cache::forget('simpeg_dashboard_stats');
 
+        $this->notifyDetailUpdate($pegawaiId, $dbPegawaiId, $type, false);
+
         return redirect()->route('pegawai.show', $pegawaiId)->with('success', self::fieldConfig($type)['title'].' berhasil ditambahkan.');
     }
 
@@ -207,6 +240,8 @@ class PegawaiDetailController extends Controller
         \Illuminate\Support\Facades\Cache::forget('simpeg_all_pegawai_list');
         \Illuminate\Support\Facades\Cache::forget('pegawai_master_cache');
         \Illuminate\Support\Facades\Cache::forget('simpeg_dashboard_stats');
+
+        $this->notifyDetailUpdate($pegawaiId, $this->getDbPegawaiId($pegawaiId), $type, true);
 
         return redirect()->route('pegawai.show', $pegawaiId)->with('success', self::fieldConfig($type)['title'].' berhasil diperbarui.');
     }

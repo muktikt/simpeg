@@ -549,6 +549,7 @@ class ApprovalController extends Controller
                     $updatedRow = DB::table('potongan_keu')->where('id', $id)->first();
                     if ($updatedRow) {
                         app(PotonganKeuController::class)->syncToPayroll($updatedRow);
+                        $this->notifyPotonganFinal([$updatedRow]);
                     }
                     $msg = 'Potongan pegawai berhasil disetujui final oleh Direktur Utama dan resmi mengalir ke laporan payroll!';
                 } else {
@@ -560,6 +561,7 @@ class ApprovalController extends Controller
                     'status' => 'DISETUJUI',
                     'updated_at' => now(),
                 ]);
+                $this->notifyCutiApproved([$id]);
                 $msg = 'Pengajuan cuti pegawai berhasil disetujui.';
             } elseif ($jenisKey === 'gaji') {
                 app(GajiProsesController::class)->terbitkanDirect((int) $id);
@@ -673,6 +675,7 @@ class ApprovalController extends Controller
                         foreach ($rowsToSync as $r) {
                             app(PotonganKeuController::class)->syncToPayroll($r);
                         }
+                        $this->notifyPotonganFinal($rowsToSync->all());
                         $approvedCount += $affected;
                     }
                 }
@@ -683,10 +686,12 @@ class ApprovalController extends Controller
                     if ($filterTahun !== 'all') {
                         $cutiQuery->whereYear('created_at', (int) $filterTahun);
                     }
+                    $cutiIds = $cutiQuery->pluck('id')->all();
                     $affected = $cutiQuery->update([
                         'status' => 'DISETUJUI',
                         'updated_at' => now(),
                     ]);
+                    $this->notifyCutiApproved($cutiIds);
                     $approvedCount += $affected;
                 }
 
@@ -751,6 +756,7 @@ class ApprovalController extends Controller
                                 $updatedRow = DB::table('potongan_keu')->where('id', $itemId)->first();
                                 if ($updatedRow) {
                                     app(PotonganKeuController::class)->syncToPayroll($updatedRow);
+                                    $this->notifyPotonganFinal([$updatedRow]);
                                 }
                                 $approvedCount++;
                             }
@@ -760,6 +766,7 @@ class ApprovalController extends Controller
                             'status' => 'DISETUJUI',
                             'updated_at' => now(),
                         ]);
+                        $this->notifyCutiApproved([$itemId]);
                         $approvedCount++;
                     } elseif ($itemJenis === 'gaji') {
                         app(GajiProsesController::class)->terbitkanDirect((int) $itemId);
@@ -800,6 +807,56 @@ class ApprovalController extends Controller
                 return response()->json(['success' => false, 'message' => 'Gagal menyetujui massal: ' . $e->getMessage()], 500);
             }
             return redirect()->back()->with('error', 'Gagal menyetujui massal: ' . $e->getMessage());
+        }
+    }
+
+    protected function notifyCutiApproved(array $cutiIds): void
+    {
+        if (empty($cutiIds) || ! class_exists(\App\Services\OneSignalService::class)) {
+            return;
+        }
+        try {
+            $rows = DB::table('pengajuan_cuti')
+                ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+                ->whereIn('pengajuan_cuti.id', $cutiIds)
+                ->select('pengajuan_cuti.id', 'pengajuan_cuti.jenis', 'pegawai.nik')
+                ->get();
+            foreach ($rows as $r) {
+                if (! empty($r->nik)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        (string) $r->nik,
+                        'Pengajuan Cuti Disetujui ✅',
+                        "Pengajuan {$r->jenis} Anda telah disetujui oleh SDM.",
+                        ['type' => 'cuti', 'id' => (string) $r->id, 'status' => 'DISETUJUI']
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OneSignal push approval cuti failed: ' . $e->getMessage());
+        }
+    }
+
+    protected function notifyPotonganFinal(array $potonganRows): void
+    {
+        if (empty($potonganRows) || ! class_exists(\App\Services\OneSignalService::class)) {
+            return;
+        }
+        try {
+            $pegIds = collect($potonganRows)->pluck('pegawai_id')->filter()->unique()->values()->all();
+            if (empty($pegIds)) {
+                return;
+            }
+            $niks = DB::table('pegawai')->whereIn('id', $pegIds)->pluck('nik')->filter()->unique()->values()->all();
+            if (! empty($niks)) {
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $niks,
+                    'Potongan Gaji Disahkan',
+                    'Data potongan gaji Anda telah disetujui final dan disinkronkan ke slip payroll.',
+                    ['type' => 'payroll']
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OneSignal push approval potongan failed: ' . $e->getMessage());
         }
     }
 }

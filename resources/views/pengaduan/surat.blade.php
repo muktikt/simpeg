@@ -332,6 +332,10 @@
             background: #f8fafc;
             page-break-inside: avoid;
         }
+        .attach-card-wide {
+            grid-column: 1 / -1;
+            page-break-inside: auto;
+        }
         .attach-thumb {
             width: 100%;
             max-height: 180px;
@@ -341,6 +345,38 @@
             border-radius: 4px;
             margin-top: 6px;
             display: block;
+        }
+        .attach-pdf-frame {
+            width: 100%;
+            height: 520px;
+            border: 1px solid #cbd5e1;
+            border-radius: 4px;
+            background: #ffffff;
+            margin-top: 8px;
+            display: block;
+        }
+        .attach-doc-content {
+            margin-top: 8px;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-left: 3px solid #0d2c6e;
+            border-radius: 4px;
+            padding: 8px 10px;
+            font-size: 9pt;
+            line-height: 1.45;
+            color: #1e293b;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 380px;
+            overflow-y: auto;
+            font-family: 'Plus Jakarta Sans', Arial, sans-serif;
+        }
+        .attach-media-el {
+            width: 100%;
+            max-height: 300px;
+            margin-top: 8px;
+            border-radius: 4px;
+            background: #0f172a;
         }
 
         /* Signature Section */
@@ -401,6 +437,13 @@
             .attach-card {
                 page-break-inside: avoid;
             }
+            .attach-card-wide {
+                page-break-inside: auto;
+            }
+            .attach-doc-content {
+                max-height: none;
+                overflow: visible;
+            }
             .table-custom, .audit-table {
                 page-break-inside: auto;
             }
@@ -447,25 +490,27 @@
 
         if (!empty($fotoBukti)) {
             foreach ($fotoBukti as $i => $u) {
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Foto Bukti Pelapor #' . ($i + 1),
                     'folder' => 'Bukti Pelapor',
                     'url' => $u,
-                    'is_image' => true,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Foto_Bukti_' . ($i + 1) . '.jpg'),
+                    'is_image' => $isImg,
                     'type' => 'Foto',
                 ];
             }
         }
         if (!empty($dokumenPendukung)) {
             foreach ($dokumenPendukung as $i => $u) {
-                $ext = strtolower(pathinfo(parse_url($u, PHP_URL_PATH) ?? '', PATHINFO_EXTENSION));
-                $isImg = in_array($ext, ['jpg', 'jpeg', 'png', 'webp']);
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Dokumen Pendukung #' . ($i + 1),
                     'folder' => 'Dokumen Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Dokumen_' . ($i + 1)),
                     'is_image' => $isImg,
                     'type' => $isImg ? 'Foto' : 'Dokumen',
                 ];
@@ -478,6 +523,7 @@
                     'label' => 'Video Bukti Pelapor #' . ($i + 1),
                     'folder' => 'Video Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Video_' . ($i + 1) . '.mp4'),
                     'is_image' => false,
                     'type' => 'Video',
                 ];
@@ -490,6 +536,7 @@
                     'label' => 'Voice Note Pelapor #' . ($i + 1),
                     'folder' => 'Audio Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Voice_Note_' . ($i + 1) . '.m4a'),
                     'is_image' => false,
                     'type' => 'Audio',
                 ];
@@ -497,30 +544,83 @@
         }
         if (!empty($investigasiFoto)) {
             foreach ($investigasiFoto as $i => $u) {
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Foto Hasil Pemeriksaan #' . ($i + 1),
                     'folder' => 'Hasil Investigasi',
                     'url' => $u,
-                    'is_image' => true,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Foto_Investigasi_' . ($i + 1) . '.jpg'),
+                    'is_image' => $isImg,
                     'type' => 'Foto Investigasi',
                 ];
             }
         }
         if (!empty($investigasiDokumen)) {
             foreach ($investigasiDokumen as $i => $u) {
-                $ext = strtolower(pathinfo(parse_url($u, PHP_URL_PATH) ?? '', PATHINFO_EXTENSION));
-                $isImg = in_array($ext, ['jpg', 'jpeg', 'png', 'webp']);
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Dokumen Pemeriksaan #' . ($i + 1),
                     'folder' => 'Hasil Investigasi',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Dokumen_Investigasi_' . ($i + 1)),
                     'is_image' => $isImg,
                     'type' => $isImg ? 'Foto Investigasi' : 'Dokumen Investigasi',
                 ];
             }
         }
+        if (!empty($investigasiVideo)) {
+            foreach ($investigasiVideo as $i => $u) {
+                $lampiranList[] = [
+                    'no' => $lCount++,
+                    'label' => 'Video Pemeriksaan #' . ($i + 1),
+                    'folder' => 'Hasil Investigasi',
+                    'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Video_Investigasi_' . ($i + 1) . '.mp4'),
+                    'is_image' => false,
+                    'type' => 'Video Investigasi',
+                ];
+            }
+        }
+        if (!empty($investigasiVoice)) {
+            foreach ($investigasiVoice as $i => $u) {
+                $lampiranList[] = [
+                    'no' => $lCount++,
+                    'label' => 'Voice Note Pemeriksaan #' . ($i + 1),
+                    'folder' => 'Hasil Investigasi',
+                    'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Voice_Investigasi_' . ($i + 1) . '.m4a'),
+                    'is_image' => false,
+                    'type' => 'Audio Investigasi',
+                ];
+            }
+        }
+        if (!empty($pengaduan->file_surat_putusan)) {
+            $u = $pengaduan->file_surat_putusan;
+            $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+            $lampiranList[] = [
+                'no' => $lCount++,
+                'label' => 'Surat Putusan Sanksi SDM',
+                'folder' => 'Putusan Sanksi',
+                'url' => $u,
+                'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Surat_Putusan_Sanksi.pdf'),
+                'is_image' => $isImg,
+                'type' => 'Putusan SDM',
+            ];
+        }
+
+        // Perkaya setiap lampiran dengan klasifikasi konten & ekstraksi isi dokumen
+        foreach ($lampiranList as &$item) {
+            $item['kind'] = \App\Support\PgArrayHelper::inferAttachmentKind(
+                $item['url'],
+                $item['filename'] ?? null
+            );
+            $item['preview_text'] = in_array($item['kind'], ['docx', 'xlsx', 'text'], true)
+                ? \App\Support\PgArrayHelper::extractDocumentPreviewText($item['url'])
+                : null;
+        }
+        unset($item);
     @endphp
 
     {{-- BAR AKSI DI LAYAR WEB (TIDAK TERCETAK DI PDF) --}}
@@ -804,7 +904,14 @@
         @else
             <div class="attach-grid">
                 @foreach ($lampiranList as $item)
-                    <div class="attach-card">
+                    @php
+                        $hasRichContent = !$item['is_image'] && (
+                            $item['kind'] === 'pdf' ||
+                            !empty($item['preview_text']) ||
+                            in_array($item['kind'], ['video', 'audio'], true)
+                        );
+                    @endphp
+                    <div class="attach-card {{ $hasRichContent ? 'attach-card-wide' : '' }}">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
                             <strong style="font-family:'Plus Jakarta Sans', sans-serif; font-size:9pt; color:#0d2c6e;">
                                 #{{ $item['no'] }}. {{ $item['label'] }}
@@ -817,11 +924,22 @@
                             Kategori Berkas: <strong>{{ $item['folder'] }}</strong>
                         </div>
                         @if ($item['is_image'])
-                            <img src="{{ $item['url'] }}" alt="{{ $item['label'] }}" class="attach-thumb" onerror="this.style.display='none';">
+                            <a href="{{ $item['url'] }}" data-attachment-name="{{ $item['filename'] ?? $item['label'] }}" onclick="return handleSuratAttachmentClick(event, this)" target="_blank">
+                                <img src="{{ $item['url'] }}" alt="{{ $item['label'] }}" class="attach-thumb" onerror="this.style.display='none';">
+                            </a>
                         @else
                             <div style="margin-top:6px; font-size:8.5pt;">
-                                Berkas dokumen: <a href="{{ $item['url'] }}" target="_blank" style="color:#0284c7; word-break:break-all;">{{ basename($item['url']) }}</a>
+                                Berkas dokumen: <a href="{{ $item['url'] }}" data-attachment-name="{{ $item['filename'] ?? $item['label'] }}" onclick="return handleSuratAttachmentClick(event, this)" target="_blank" style="color:#0284c7; word-break:break-all;">{{ $item['filename'] ?? basename($item['url']) }}</a>
                             </div>
+                            @if ($item['kind'] === 'pdf')
+                                <iframe class="attach-pdf-frame" data-raw-src="{{ $item['url'] }}" title="{{ $item['filename'] ?? $item['label'] }}"></iframe>
+                            @elseif (!empty($item['preview_text']))
+                                <div class="attach-doc-content">{{ $item['preview_text'] }}</div>
+                            @elseif ($item['kind'] === 'video')
+                                <video controls class="attach-media-el" data-raw-src="{{ $item['url'] }}"></video>
+                            @elseif ($item['kind'] === 'audio')
+                                <audio controls style="width:100%; margin-top:8px;" data-raw-src="{{ $item['url'] }}"></audio>
+                            @endif
                         @endif
                     </div>
                 @endforeach
@@ -871,5 +989,67 @@
         </div>
     </div>
 
+<script>
+function dataUriToBlobObject(dataUri) {
+    var commaIdx = dataUri.indexOf(',');
+    if (commaIdx === -1) return null;
+    var header = dataUri.substring(5, commaIdx);
+    var mime = (header.split(';')[0] || 'application/octet-stream').trim();
+    var b64 = dataUri.substring(commaIdx + 1).replace(/\s+/g, '');
+    var bin = atob(b64);
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+    }
+    var blob = new Blob([bytes], { type: mime });
+    return { mime: mime, url: URL.createObjectURL(blob) };
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('[data-raw-src]').forEach(function (el) {
+        var raw = (el.getAttribute('data-raw-src') || '').trim();
+        if (!raw) return;
+        if (raw.startsWith('data:')) {
+            try {
+                var res = dataUriToBlobObject(raw);
+                if (res) {
+                    el.setAttribute('src', res.url);
+                }
+            } catch (_) {}
+        } else {
+            el.setAttribute('src', raw);
+        }
+    });
+});
+
+function handleSuratAttachmentClick(event, el) {
+    var href = el.getAttribute('href') || '';
+    if (!href.startsWith('data:')) {
+        return true;
+    }
+    event.preventDefault();
+    try {
+        var res = dataUriToBlobObject(href);
+        if (!res) return false;
+        var mime = res.mime;
+        var blobUrl = res.url;
+        var fileName = el.getAttribute('data-attachment-name') || 'lampiran';
+        if (mime.startsWith('image/') || mime === 'application/pdf' || mime.startsWith('video/') || mime.startsWith('audio/')) {
+            window.open(blobUrl, '_blank');
+        } else {
+            var a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+    } catch (err) {
+        alert('Gagal membuka berkas lampiran: ' + err);
+    }
+    return false;
+}
+</script>
 </body>
 </html>

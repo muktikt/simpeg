@@ -165,6 +165,16 @@ class AbsensiController extends Controller
                     'izin' => ($validated['izin'] ?? 0) + ($validated['sakit'] ?? 0),
                     'created_at' => now(),
                 ]);
+
+                $targetNik = $pegawai['nik'] ?? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $dbPegId)->value('nik');
+                if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $targetNik,
+                        'Rekap Absensi Dicatat',
+                        "Rekap absensi periode {$bulanLabel} {$validated['tahun']} (Hadir: {$validated['hadir']} hari) telah dicatat oleh SDM.",
+                        ['type' => 'absensi', 'bulan' => "{$bulanLabel} {$validated['tahun']}"]
+                    );
+                }
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('DB insert attendance failed: ' . $e->getMessage());
             }
@@ -211,6 +221,17 @@ class AbsensiController extends Controller
                 'telat' => $validated['alpha'] ?? 0,
                 'izin' => ($validated['izin'] ?? 0) + ($validated['sakit'] ?? 0),
             ]);
+
+            $resolvedPegId = $dbPegId ?: \Illuminate\Support\Facades\DB::table('attendance')->where('id', $id)->value('pegawai_id');
+            $targetNik = $pegawai['nik'] ?? ($resolvedPegId ? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $resolvedPegId)->value('nik') : null);
+            if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $targetNik,
+                    'Rekap Absensi Diperbarui',
+                    "Rekap absensi periode {$bulanLabel} {$validated['tahun']} (Hadir: {$validated['hadir']} hari) telah diperbarui oleh SDM.",
+                    ['type' => 'absensi', 'bulan' => "{$bulanLabel} {$validated['tahun']}"]
+                );
+            }
         } catch (\Throwable $e) {}
 
         return redirect()->route('absensi.index', ['bulan' => $validated['bulan'], 'tahun' => $validated['tahun']])

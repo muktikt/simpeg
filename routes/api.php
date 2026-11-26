@@ -44,14 +44,16 @@ Route::prefix('v1')->group(function () {
 
         // Pengajuan Cuti & Lembur
         Route::get('/cuti', [ApiPegawaiController::class, 'getCuti']);
+        Route::get('/cuti/{id}/surat', [ApiPegawaiController::class, 'getCutiSurat'])->where('id', '[0-9]+|p-[0-9]+');
         Route::post('/cuti', [ApiPegawaiController::class, 'storeCuti']);
-        Route::put('/cuti/{id}/status', [ApiPegawaiController::class, 'updateCutiStatus']);
+        Route::match(['put', 'post'], '/cuti/{id}/status', [ApiPegawaiController::class, 'updateCutiStatus'])->whereNumber('id');
         Route::get('/lembur', [ApiPegawaiController::class, 'getLembur']);
         Route::get('/payroll/lembur', [ApiPegawaiController::class, 'getLembur']);
         Route::post('/lembur', [ApiPegawaiController::class, 'storeLembur']);
 
         // Pengaduan Pegawai
         Route::get('/pengaduan', [ApiPegawaiController::class, 'pengaduan']);
+        Route::get('/pengaduan/{id}', [ApiPegawaiController::class, 'showPengaduan'])->whereNumber('id');
         Route::post('/pengaduan', [ApiPegawaiController::class, 'storePengaduan']);
         Route::post('/pengaduan/{id}/status', [ApiPegawaiController::class, 'updateStatusPengaduan']);
 
@@ -62,5 +64,10 @@ Route::prefix('v1')->group(function () {
         // Pengumuman Perusahaan
         Route::get('/pengumuman', [ApiPegawaiController::class, 'pengumuman']);
         Route::post('/pengumuman/{id}/baca', [ApiPegawaiController::class, 'markPengumumanRead']);
+
+        // Pusat Notifikasi In-App Mobile (PostgreSQL `notifikasi`)
+        Route::get('/notifikasi', [ApiPegawaiController::class, 'getNotifikasi']);
+        Route::post('/notifikasi/{id}/read', [ApiPegawaiController::class, 'markNotifikasiRead'])->whereNumber('id');
+        Route::post('/notifikasi/read-all', [ApiPegawaiController::class, 'markAllNotifikasiRead']);
     });
 });

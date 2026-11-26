@@ -4,11 +4,16 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\AuditLogController;
+use App\Http\Controllers\PejabatTtdController;
+use App\Services\OneSignalService;
+use App\Support\PgArrayHelper;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 
 class ApiPegawaiController extends Controller
 {
@@ -1234,48 +1239,193 @@ class ApiPegawaiController extends Controller
         ]);
     }
 
+    protected function isCutiApprover($user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+
+        $userLevel = (string) ($user->userlevel ?? $user->role ?? '5');
+        $dbRole = strtolower(trim((string) ($user->role ?? '')));
+        $jabatan = strtolower(trim((string) ($user->jabatan ?? '')));
+        $nik = trim((string) ($user->nik ?? ''));
+        $nama = strtolower(trim((string) ($user->name ?? $user->nama ?? '')));
+
+        return in_array($userLevel, ['1', '7'], true)
+            || in_array($dbRole, ['sdm', 'admin', 'direktur', 'dirut'], true)
+            || $nik === '1711254'
+            || str_contains($nama, 'heddy kelana')
+            || str_contains($jabatan, 'direktur utama');
+    }
+
+    protected function getBulanRomawi(int $bulan): string
+    {
+        $romawi = [
+            1 => 'I', 2 => 'II', 3 => 'III', 4 => 'IV',
+            5 => 'V', 6 => 'VI', 7 => 'VII', 8 => 'VIII',
+            9 => 'IX', 10 => 'X', 11 => 'XI', 12 => 'XII',
+        ];
+        return $romawi[$bulan] ?? 'I';
+    }
+
+    protected function normalizeCutiStatus(?string $status): string
+    {
+        $upper = strtoupper(trim((string) $status));
+        return match ($upper) {
+            'DISETUJUI', 'APPROVED' => 'DISETUJUI',
+            'DITOLAK', 'REJECTED' => 'DITOLAK',
+            default => 'PENDING',
+        };
+    }
+
+    protected function formatCutiRow(object $row): array
+    {
+        $baseNama = trim((string) ($row->nama_lengkap ?? $row->nama_pegawai ?? 'Pegawai'));
+        $gelar = trim((string) ($row->gelar ?? ''));
+        $namaLengkap = ($gelar !== '' && ! str_ends_with($baseNama, $gelar))
+            ? trim($baseNama . ', ' . $gelar)
+            : $baseNama;
+
+        $tglMulai = ! empty($row->tanggal_mulai)
+            ? Carbon::parse($row->tanggal_mulai)
+            : Carbon::parse($row->created_at ?? now());
+        $tglSelesai = ! empty($row->tanggal_selesai)
+            ? Carbon::parse($row->tanggal_selesai)
+            : (clone $tglMulai);
+        $durasi = max(1, (int) $tglMulai->diffInDays($tglSelesai) + 1);
+
+        $noSurat = ! empty($row->no_surat)
+            ? (string) $row->no_surat
+            : ('850/' . sprintf('%03d', (int) ($row->id ?? 0)) . '/SDM/' . $this->getBulanRomawi($tglMulai->month) . '/' . $tglMulai->year);
+
+        $alamat = trim((string) ($row->alamat_cuti ?? ''));
+        if ($alamat === '' || $alamat === '-') {
+            $alamat = trim((string) ($row->peg_alamat ?? '')) ?: 'Indramayu';
+        }
+
+        $noTelp = trim((string) ($row->no_telp ?? ''));
+        if ($noTelp === '' || $noTelp === '-') {
+            $noTelp = trim((string) ($row->peg_telp ?? '')) ?: '-';
+        }
+
+        return [
+            'id' => (int) $row->id,
+            'pegawai_id' => (string) ($row->pegawai_id ?? ''),
+            'nik' => (string) ($row->pegawai_nik ?? $row->nik ?? '-'),
+            'nama_pegawai' => $namaLengkap,
+            'nama' => $namaLengkap,
+            'unit_kerja' => (string) ($row->unit_kerja ?? 'Kantor Pusat'),
+            'jabatan' => (string) ($row->jabatan ?? 'Staf'),
+            'golongan' => (string) ($row->golongan ?? 'PT'),
+            'jenis' => (string) ($row->jenis ?? 'Cuti Tahunan'),
+            'no_surat' => $noSurat,
+            'tanggal_mulai' => $tglMulai->format('Y-m-d'),
+            'tanggal_selesai' => $tglSelesai->format('Y-m-d'),
+            'durasi_hari' => $durasi,
+            'alasan' => (string) ($row->alasan ?? '-'),
+            'alamat_cuti' => $alamat,
+            'no_telp' => $noTelp,
+            'status' => $this->normalizeCutiStatus($row->status ?? 'PENDING'),
+            'diputuskan_oleh' => $row->diputuskan_oleh ?: null,
+            'catatan_approver' => $row->catatan_approver ?: null,
+            'tanggal_surat' => Carbon::parse($row->created_at ?? now())->format('Y-m-d'),
+            'created_at' => (string) ($row->created_at ?? now()->toIso8601String()),
+        ];
+    }
+
+    protected function buildCutiSummary($rows, int $quotaYear): array
+    {
+        $collection = collect($rows);
+        $cutiTahunanTerpakai = 0;
+
+        foreach ($collection as $item) {
+            if (($item['status'] ?? '') !== 'DISETUJUI') {
+                continue;
+            }
+            $jenisLower = strtolower((string) ($item['jenis'] ?? ''));
+            if (! (str_contains($jenisLower, 'tahunan') || $jenisLower === 'cuti')) {
+                continue;
+            }
+            $itemYear = ! empty($item['tanggal_mulai'])
+                ? Carbon::parse($item['tanggal_mulai'])->year
+                : $quotaYear;
+            if ($itemYear === $quotaYear) {
+                $cutiTahunanTerpakai += (int) ($item['durasi_hari'] ?? 0);
+            }
+        }
+
+        $kuotaTahunan = 12;
+        return [
+            'tahun' => $quotaYear,
+            'kuota_tahunan' => $kuotaTahunan,
+            'cuti_tahunan_terpakai' => $cutiTahunanTerpakai,
+            'sisa_cuti_tahunan' => max(0, $kuotaTahunan - $cutiTahunanTerpakai),
+            'total_pengajuan' => $collection->count(),
+            'pending' => $collection->where('status', 'PENDING')->count(),
+            'disetujui' => $collection->where('status', 'DISETUJUI')->count(),
+            'ditolak' => $collection->where('status', 'DITOLAK')->count(),
+        ];
+    }
+
     /**
      * Data Pengajuan Cuti
      */
     public function getCuti(Request $request)
     {
         $authUser = $request->attributes->get('auth_user');
-        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
-        $dbRole = strtolower($authUser->role ?? '');
-        $isPrivileged = in_array($userLevel, ['1', '7']) || in_array($dbRole, ['sdm', 'admin', 'direktur']);
+        $isApprover = $this->isCutiApprover($authUser);
 
-        // Jika pimpinan/SDM meminta daftar semua cuti bawahan
-        if ($isPrivileged && ($request->query('all') === '1' || $request->query('scope') === 'all')) {
-            $data = DB::table('pengajuan_cuti')
+        $tahunParam = $request->query('tahun');
+        $tahun = (is_numeric($tahunParam) && (int) $tahunParam > 0) ? (int) $tahunParam : null;
+        $quotaYear = $tahun ?? now()->year;
+
+        $statusParam = strtoupper(trim((string) $request->query('status', 'all')));
+        if ($statusParam === 'MENUNGGU') {
+            $statusParam = 'PENDING';
+        }
+        $statusFilter = in_array($statusParam, ['PENDING', 'DISETUJUI', 'DITOLAK'], true) ? $statusParam : 'all';
+
+        $requestAll = $request->query('all') === '1' || $request->query('scope') === 'all';
+
+        if ($requestAll && $isApprover) {
+            $query = DB::table('pengajuan_cuti')
                 ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
                 ->select(
                     'pengajuan_cuti.*',
                     'pegawai.nik as pegawai_nik',
                     'pegawai.name as nama_lengkap',
-                    'pegawai.unit_kerja'
+                    'pegawai.gelar',
+                    'pegawai.unit_kerja',
+                    'pegawai.jabatan',
+                    'pegawai.golongan',
+                    'pegawai.alamat as peg_alamat',
+                    'pegawai.no_telp as peg_telp'
                 )
                 ->orderByDesc('pengajuan_cuti.created_at')
-                ->get()
-                ->map(function ($row) {
-                    return [
-                        'id' => $row->id,
-                        'pegawai_id' => (string) $row->pegawai_id,
-                        'nama_pegawai' => $row->nama_lengkap ?? $row->nama_pegawai ?? 'Pegawai',
-                        'nik' => $row->pegawai_nik ?? '-',
-                        'unit_kerja' => $row->unit_kerja ?? '-',
-                        'jenis' => strtolower($row->jenis ?? 'izin'),
-                        'tanggal_mulai' => $row->tanggal_mulai,
-                        'tanggal_selesai' => $row->tanggal_selesai,
-                        'alasan' => $row->alasan ?? '-',
-                        'status' => strtolower($row->status ?? 'menunggu'),
-                        'created_at' => $row->created_at,
-                    ];
+                ->orderByDesc('pengajuan_cuti.id');
+
+            if ($tahun !== null) {
+                $query->where(function ($q) use ($tahun) {
+                    $q->whereYear('pengajuan_cuti.tanggal_mulai', $tahun)
+                      ->orWhereYear('pengajuan_cuti.created_at', $tahun);
                 });
+            }
+
+            if ($statusFilter !== 'all') {
+                $query->whereRaw('UPPER(pengajuan_cuti.status) = ?', [$statusFilter]);
+            }
+
+            $formatted = $query->get()->map(fn ($row) => $this->formatCutiRow($row))->values();
 
             return response()->json([
                 'success' => true,
                 'message' => 'Seluruh data pengajuan cuti berhasil diambil',
-                'data' => $data,
+                'data' => $formatted,
+                'meta' => [
+                    'scope' => 'all',
+                    'summary' => $this->buildCutiSummary($formatted, $quotaYear),
+                    'pejabat_ttd' => PejabatTtdController::getTtd('gaji'),
+                ],
             ]);
         }
 
@@ -1284,15 +1434,157 @@ class ApiPegawaiController extends Controller
             return $resp;
         }
 
-        $data = DB::table('pengajuan_cuti')
-            ->where('pegawai_id', $pegawai->id)
-            ->orderByDesc('created_at')
-            ->get();
+        $personalBaseQuery = DB::table('pengajuan_cuti')
+            ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+            ->select(
+                'pengajuan_cuti.*',
+                'pegawai.nik as pegawai_nik',
+                'pegawai.name as nama_lengkap',
+                'pegawai.gelar',
+                'pegawai.unit_kerja',
+                'pegawai.jabatan',
+                'pegawai.golongan',
+                'pegawai.alamat as peg_alamat',
+                'pegawai.no_telp as peg_telp'
+            )
+            ->where(function ($q) use ($pegawai) {
+                $q->where('pengajuan_cuti.pegawai_id', $pegawai->id);
+                if (! empty($pegawai->nik)) {
+                    $q->orWhere('pegawai.nik', (string) $pegawai->nik);
+                }
+            })
+            ->orderByDesc('pengajuan_cuti.created_at')
+            ->orderByDesc('pengajuan_cuti.id');
+
+        $allPersonalRows = (clone $personalBaseQuery)->get()->map(fn ($row) => $this->formatCutiRow($row));
+
+        if ($tahun !== null) {
+            $personalBaseQuery->where(function ($q) use ($tahun) {
+                $q->whereYear('pengajuan_cuti.tanggal_mulai', $tahun)
+                  ->orWhereYear('pengajuan_cuti.created_at', $tahun);
+            });
+        }
+
+        if ($statusFilter !== 'all') {
+            $personalBaseQuery->whereRaw('UPPER(pengajuan_cuti.status) = ?', [$statusFilter]);
+        }
+
+        $formatted = $personalBaseQuery->get()->map(fn ($row) => $this->formatCutiRow($row))->values();
 
         return response()->json([
             'success' => true,
             'message' => 'Data pengajuan cuti berhasil diambil',
-            'data' => $data,
+            'data' => $formatted,
+            'meta' => [
+                'scope' => 'personal',
+                'summary' => $this->buildCutiSummary($allPersonalRows, $quotaYear),
+                'pejabat_ttd' => PejabatTtdController::getTtd('gaji'),
+            ],
+        ]);
+    }
+
+    /**
+     * Detail Resmi Surat Izin Cuti (Format Kop Dinas & Pejabat Penandatangan).
+     */
+    public function getCutiSurat(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal: Sesi tidak valid.'], 401);
+        }
+
+        $isApprover = $this->isCutiApprover($authUser);
+        $cuti = null;
+        $isLegacy = str_starts_with((string) $id, 'p-');
+
+        if ($isLegacy) {
+            $prestasiId = substr((string) $id, 2);
+            $row = DB::table('prestasi')
+                ->leftJoin('pegawai', 'prestasi.pegawai_id', '=', 'pegawai.id')
+                ->where('prestasi.id', $prestasiId)
+                ->select(
+                    'prestasi.*',
+                    'pegawai.nik as pegawai_nik',
+                    'pegawai.name as nama_lengkap',
+                    'pegawai.gelar',
+                    'pegawai.unit_kerja',
+                    'pegawai.jabatan',
+                    'pegawai.golongan',
+                    'pegawai.no_telp',
+                    'pegawai.alamat'
+                )
+                ->first();
+
+            if ($row) {
+                if (! $isApprover && (string) ($row->pegawai_id ?? '') !== (string) $authUser->id && (string) ($row->pegawai_nik ?? '') !== (string) $authUser->nik) {
+                    return response()->json(['success' => false, 'message' => 'Akses ditolak.'], 403);
+                }
+
+                $bln = (int) ($row->bulan ?? 1);
+                $thn = (int) ($row->tahun ?? now()->year);
+                $tglMulai = Carbon::create($thn, $bln, 1);
+                $durasi = max(1, (int) ($row->cuti ?? 1));
+                $tglSelesai = (clone $tglMulai)->addDays($durasi - 1);
+                $namaLengkap = trim(($row->nama_lengkap ?? 'Pegawai') . ($row->gelar ? ', ' . $row->gelar : ''));
+
+                $cuti = [
+                    'id' => $id,
+                    'no_surat' => '850/P-' . $row->id . '/SDM/' . $this->getBulanRomawi($bln) . '/' . $thn,
+                    'pegawai_id' => (string) ($row->pegawai_id ?? ''),
+                    'nik' => $row->pegawai_nik ?? '-',
+                    'nama_pegawai' => $namaLengkap,
+                    'nama' => $namaLengkap,
+                    'unit_kerja' => $row->unit_kerja ?? 'Kantor Pusat',
+                    'jabatan' => $row->jabatan ?? 'Staf',
+                    'golongan' => $row->golongan ?? 'PT',
+                    'jenis' => 'Cuti Tahunan',
+                    'tanggal_mulai' => $tglMulai->format('Y-m-d'),
+                    'tanggal_selesai' => $tglSelesai->format('Y-m-d'),
+                    'durasi_hari' => $durasi,
+                    'alasan' => 'Keperluan pribadi / keluarga',
+                    'alamat_cuti' => $row->alamat ?? 'Indramayu',
+                    'no_telp' => $row->no_telp ?? '-',
+                    'status' => 'DISETUJUI',
+                    'diputuskan_oleh' => 'Heddy Kelana, S.H.',
+                    'catatan_approver' => null,
+                    'tanggal_surat' => (clone $tglMulai)->subDays(3)->format('Y-m-d'),
+                ];
+            }
+        } else {
+            $row = DB::table('pengajuan_cuti')
+                ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+                ->where('pengajuan_cuti.id', $id)
+                ->select(
+                    'pengajuan_cuti.*',
+                    'pegawai.nik as pegawai_nik',
+                    'pegawai.name as nama_lengkap',
+                    'pegawai.gelar',
+                    'pegawai.unit_kerja',
+                    'pegawai.jabatan',
+                    'pegawai.golongan',
+                    'pegawai.no_telp as peg_telp',
+                    'pegawai.alamat as peg_alamat'
+                )
+                ->first();
+
+            if ($row) {
+                if (! $isApprover && (string) ($row->pegawai_id ?? '') !== (string) $authUser->id && (string) ($row->pegawai_nik ?? '') !== (string) $authUser->nik) {
+                    return response()->json(['success' => false, 'message' => 'Akses ditolak: Anda tidak berhak melihat surat cuti pegawai lain.'], 403);
+                }
+                $cuti = $this->formatCutiRow($row);
+            }
+        }
+
+        if (! $cuti) {
+            return response()->json(['success' => false, 'message' => 'Data surat cuti tidak ditemukan.'], 404);
+        }
+
+        $cuti['pejabat_ttd'] = PejabatTtdController::getTtd('gaji');
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Data surat izin cuti berhasil diambil.',
+            'data' => $cuti,
         ]);
     }
 
@@ -1306,52 +1598,132 @@ class ApiPegawaiController extends Controller
             return response()->json(['success' => false, 'message' => 'Autentikasi gagal: Sesi tidak valid.'], 401);
         }
 
-        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
-        $dbRole = strtolower($authUser->role ?? '');
-        $isPrivileged = in_array($userLevel, ['1', '7']) || in_array($dbRole, ['sdm', 'admin', 'direktur']);
-
-        if (! $isPrivileged) {
+        if (! $this->isCutiApprover($authUser)) {
             return response()->json(['success' => false, 'message' => 'Akses ditolak: Anda tidak memiliki wewenang menyetujui cuti.'], 403);
         }
 
-        $request->validate([
+        $validator = Validator::make($request->all(), [
             'status' => 'required|string',
+            'catatan_approver' => 'nullable|string|max:500',
+            'catatan' => 'nullable|string|max:500',
         ]);
 
-        $statusInput = strtoupper(trim($request->status));
-        $normalizedStatus = match ($statusInput) {
-            'DISETUJUI', 'APPROVED' => 'DISETUJUI',
-            'DITOLAK', 'REJECTED' => 'DITOLAK',
-            default => 'PENDING',
-        };
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
-        $affected = DB::table('pengajuan_cuti')->where('id', $id)->update([
-            'status' => $normalizedStatus,
-            'updated_at' => now(),
-        ]);
+        $cutiRow = DB::table('pengajuan_cuti')
+            ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+            ->where('pengajuan_cuti.id', $id)
+            ->select(
+                'pengajuan_cuti.*',
+                'pegawai.nik as pegawai_nik',
+                'pegawai.name as nama_lengkap',
+                'pegawai.id as peg_uuid'
+            )
+            ->first();
 
-        if (! $affected) {
+        if (! $cutiRow) {
             return response()->json(['success' => false, 'message' => 'Pengajuan cuti tidak ditemukan.'], 404);
+        }
+
+        $normalizedStatus = $this->normalizeCutiStatus($request->input('status'));
+        $approverName = trim((string) ($authUser->name ?? $authUser->nama ?? 'Bagian SDM'));
+        $catatan = $request->input('catatan_approver', $request->input('catatan'));
+
+        $updateData = [
+            'status' => $normalizedStatus,
+            'diputuskan_oleh' => $approverName,
+            'updated_at' => now(),
+        ];
+
+        if ($request->has('catatan_approver') || $request->has('catatan')) {
+            $updateData['catatan_approver'] = $catatan !== null ? trim((string) $catatan) : null;
+        }
+
+        if ($normalizedStatus === 'DISETUJUI' && empty($cutiRow->no_surat)) {
+            $tgl = ! empty($cutiRow->tanggal_mulai) ? Carbon::parse($cutiRow->tanggal_mulai) : now();
+            $updateData['no_surat'] = '850/' . sprintf('%03d', (int) $id) . '/SDM/' . $this->getBulanRomawi($tgl->month) . '/' . $tgl->year;
+        }
+
+        DB::table('pengajuan_cuti')->where('id', $id)->update($updateData);
+
+        $statusIcon = $normalizedStatus === 'DISETUJUI' ? '✅' : ($normalizedStatus === 'DITOLAK' ? '❌' : '⏳');
+        $statusLabel = $normalizedStatus === 'DISETUJUI' ? 'Disetujui' : ($normalizedStatus === 'DITOLAK' ? 'Ditolak' : 'Diproses');
+        $catatanText = ! empty($updateData['catatan_approver']) ? " Catatan: {$updateData['catatan_approver']}" : '';
+        $tglMulaiFmt = ! empty($cutiRow->tanggal_mulai) ? Carbon::parse($cutiRow->tanggal_mulai)->format('d/m/Y') : '-';
+        $tglSelesaiFmt = ! empty($cutiRow->tanggal_selesai) ? Carbon::parse($cutiRow->tanggal_selesai)->format('d/m/Y') : '-';
+        $pesanNotif = "Pengajuan {$cutiRow->jenis} ({$tglMulaiFmt} s/d {$tglSelesaiFmt}) Anda telah {$statusLabel} oleh {$approverName}.{$catatanText}";
+
+        $targetPegawaiId = $cutiRow->peg_uuid ?: $cutiRow->pegawai_id;
+        $notifTitle = "Pengajuan Cuti {$statusLabel} {$statusIcon}";
+
+        if (! empty($cutiRow->pegawai_nik) && class_exists(OneSignalService::class)) {
+            // OneSignalService::kirimNotifikasiPegawai sekaligus mencatat ke tabel `notifikasi`
+            try {
+                OneSignalService::kirimNotifikasiPegawai(
+                    (string) $cutiRow->pegawai_nik,
+                    $notifTitle,
+                    $pesanNotif,
+                    ['type' => 'cuti', 'id' => (string) $id, 'status' => $normalizedStatus]
+                );
+            } catch (\Throwable $e) {
+                Log::warning('ApiPegawaiController updateCutiStatus OneSignal failed: ' . $e->getMessage());
+            }
+        } elseif (! empty($targetPegawaiId)) {
+            try {
+                DB::table('notifikasi')->insert([
+                    'untuk_pegawai_id' => $targetPegawaiId,
+                    'judul' => $notifTitle,
+                    'pesan' => $pesanNotif,
+                    'dibaca' => false,
+                    'waktu' => now(),
+                    'created_at' => now(),
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('ApiPegawaiController updateCutiStatus insert notifikasi failed: ' . $e->getMessage());
+            }
         }
 
         AuditLogController::record(
             'APPROVE',
             'Cuti (Mobile)',
-            "Memperbarui status pengajuan cuti ID #{$id} menjadi {$normalizedStatus} melalui mobile",
+            "Memperbarui status pengajuan cuti ID #{$id} menjadi {$normalizedStatus} melalui mobile.{$catatanText}",
             (string) $authUser->nik,
-            (string) ($authUser->name ?? $authUser->nama),
+            $approverName,
             $authUser->role ?? 'SDM',
             $request->header('X-Device-Info') ?: ($request->header('User-Agent') ?: 'SIMPEG Mobile App')
         );
 
+        $updatedRow = DB::table('pengajuan_cuti')
+            ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+            ->where('pengajuan_cuti.id', $id)
+            ->select(
+                'pengajuan_cuti.*',
+                'pegawai.nik as pegawai_nik',
+                'pegawai.name as nama_lengkap',
+                'pegawai.gelar',
+                'pegawai.unit_kerja',
+                'pegawai.jabatan',
+                'pegawai.golongan',
+                'pegawai.alamat as peg_alamat',
+                'pegawai.no_telp as peg_telp'
+            )
+            ->first();
+
         return response()->json([
             'success' => true,
             'message' => "Pengajuan cuti berhasil diubah menjadi {$normalizedStatus}.",
+            'data' => $updatedRow ? $this->formatCutiRow($updatedRow) : ['id' => (int) $id, 'status' => $normalizedStatus],
         ]);
     }
 
     /**
-     * Submit Pengajuan Cuti
+     * Submit Pengajuan Cuti (selaras dengan CutiController::store pada Web)
      */
     public function storeCuti(Request $request)
     {
@@ -1360,42 +1732,73 @@ class ApiPegawaiController extends Controller
             return response()->json(['success' => false, 'message' => 'Autentikasi gagal: Sesi tidak valid.'], 401);
         }
 
-        $request->validate([
+        $payload = [
+            'nik' => $request->input('pegawai_nik', $request->input('nik', $authUser->nik)),
+            'jenis' => $request->input('jenis', $request->input('jenis_cuti')),
+            'tanggal_mulai' => $request->input('tanggal_mulai', $request->input('tgl_mulai')),
+            'tanggal_selesai' => $request->input('tanggal_selesai', $request->input('tgl_selesai')),
+            'alasan' => $request->input('alasan'),
+            'alamat_cuti' => $request->input('alamat_cuti'),
+            'no_telp' => $request->input('no_telp'),
+        ];
+
+        $validator = Validator::make($payload, [
             'nik' => 'required|string',
-            'jenis_cuti' => 'required|string',
-            'tgl_mulai' => 'required|date',
-            'tgl_selesai' => 'required|date',
-            'alasan' => 'required|string',
+            'jenis' => 'required|string|max:100',
+            'tanggal_mulai' => 'required|date',
+            'tanggal_selesai' => 'required|date|after_or_equal:tanggal_mulai',
+            'alasan' => 'required|string|max:500',
+            'alamat_cuti' => 'nullable|string|max:255',
+            'no_telp' => 'nullable|string|max:50',
         ]);
 
-        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
-        $dbRole = strtolower($authUser->role ?? '');
-        $isPrivileged = in_array($userLevel, ['1', '2', '7']) || in_array($dbRole, ['sdm', 'admin']);
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
-        if (! $isPrivileged && (string) $request->nik !== (string) $authUser->nik) {
+        $targetNik = trim((string) $payload['nik']);
+        $isApprover = $this->isCutiApprover($authUser);
+
+        if (! $isApprover && $targetNik !== (string) $authUser->nik) {
             return response()->json([
                 'success' => false,
                 'message' => 'Akses ditolak: Anda tidak memiliki wewenang mengajukan cuti untuk pegawai lain.',
             ], 403);
         }
 
-        $pegawai = ($isPrivileged && (string) $request->nik !== (string) $authUser->nik)
-            ? DB::table('pegawai')->where('nik', $request->nik)->first()
+        $pegawai = ($targetNik !== (string) $authUser->nik)
+            ? DB::table('pegawai')->where('nik', $targetNik)->first()
             : $authUser;
 
         if (! $pegawai) {
-            return response()->json(['success' => false, 'message' => 'Pegawai tidak ditemukan.'], 404);
+            return response()->json(['success' => false, 'message' => 'Pegawai dengan NIK tersebut tidak ditemukan.'], 404);
         }
+
+        $tglMulai = Carbon::parse($payload['tanggal_mulai']);
+        $nextNum = DB::table('pengajuan_cuti')->count() + 1;
+        $noSurat = '850/' . sprintf('%03d', $nextNum) . '/SDM/' . $this->getBulanRomawi($tglMulai->month) . '/' . $tglMulai->year;
+
+        $autoApprove = $isApprover && $request->boolean('auto_approve');
+        $status = $autoApprove ? 'DISETUJUI' : 'PENDING';
+        $diputuskanOleh = $autoApprove ? trim((string) ($authUser->name ?? $authUser->nama ?? 'Bagian SDM')) : null;
 
         $now = now();
         $id = DB::table('pengajuan_cuti')->insertGetId([
             'pegawai_id' => $pegawai->id,
             'nama_pegawai' => $pegawai->name,
-            'jenis' => $request->jenis_cuti,
-            'tanggal_mulai' => $request->tgl_mulai,
-            'tanggal_selesai' => $request->tgl_selesai,
-            'alasan' => $request->alasan,
-            'status' => 'PENDING',
+            'jenis' => trim((string) $payload['jenis']),
+            'no_surat' => $noSurat,
+            'tanggal_mulai' => $payload['tanggal_mulai'],
+            'tanggal_selesai' => $payload['tanggal_selesai'],
+            'alasan' => trim((string) $payload['alasan']),
+            'alamat_cuti' => trim((string) ($payload['alamat_cuti'] ?? '')) ?: ($pegawai->alamat ?? null),
+            'no_telp' => trim((string) ($payload['no_telp'] ?? '')) ?: ($pegawai->no_telp ?? null),
+            'status' => $status,
+            'diputuskan_oleh' => $diputuskanOleh,
             'created_at' => $now,
             'updated_at' => $now,
         ]);
@@ -1403,17 +1806,46 @@ class ApiPegawaiController extends Controller
         AuditLogController::record(
             'CREATE',
             'Cuti (Mobile)',
-            "Pegawai mengajukan cuti {$request->jenis_cuti} ({$request->tgl_mulai} s/d {$request->tgl_selesai}) melalui mobile",
+            "Pegawai mengajukan {$payload['jenis']} ({$payload['tanggal_mulai']} s/d {$payload['tanggal_selesai']}) melalui mobile",
             (string) $pegawai->nik,
-            (string) ($pegawai->name ?? $pegawai->nama),
+            (string) ($pegawai->name ?? $pegawai->nama ?? 'Pegawai'),
             $pegawai->role ?? 'Pegawai',
             $request->header('X-Device-Info') ?: ($request->header('User-Agent') ?: 'SIMPEG Mobile App')
         );
 
+        if ($status === 'PENDING' && class_exists(OneSignalService::class)) {
+            try {
+                OneSignalService::kirimNotifikasiRole(
+                    ['sdm', 'admin'],
+                    'Permohonan Cuti Baru 📋',
+                    "Pegawai {$pegawai->name} ({$pegawai->nik}) mengajukan {$payload['jenis']}.",
+                    ['type' => 'cuti', 'id' => (string) $id]
+                );
+            } catch (\Throwable $e) {
+                Log::warning('ApiPegawaiController storeCuti OneSignal failed: ' . $e->getMessage());
+            }
+        }
+
+        $createdRow = DB::table('pengajuan_cuti')
+            ->leftJoin('pegawai', 'pengajuan_cuti.pegawai_id', '=', 'pegawai.id')
+            ->where('pengajuan_cuti.id', $id)
+            ->select(
+                'pengajuan_cuti.*',
+                'pegawai.nik as pegawai_nik',
+                'pegawai.name as nama_lengkap',
+                'pegawai.gelar',
+                'pegawai.unit_kerja',
+                'pegawai.jabatan',
+                'pegawai.golongan',
+                'pegawai.alamat as peg_alamat',
+                'pegawai.no_telp as peg_telp'
+            )
+            ->first();
+
         return response()->json([
             'success' => true,
             'message' => 'Pengajuan cuti berhasil dikirim.',
-            'data' => ['id' => $id],
+            'data' => $createdRow ? $this->formatCutiRow($createdRow) : ['id' => (int) $id, 'no_surat' => $noSurat, 'status' => $status],
         ]);
     }
 
@@ -1643,31 +2075,7 @@ class ApiPegawaiController extends Controller
      */
     protected function toPgArray($items): ?string
     {
-        if (empty($items)) {
-            return null;
-        }
-        if (is_string($items)) {
-            $trim = trim($items);
-            if ($trim === '' || $trim === '{}' || $trim === '[]' || $trim === 'null') {
-                return null;
-            }
-            if (str_starts_with($trim, '[') && str_ends_with($trim, ']')) {
-                $decoded = json_decode($trim, true);
-                $items = is_array($decoded) ? $decoded : [$trim];
-            } elseif (str_starts_with($trim, '{') && str_ends_with($trim, '}')) {
-                return $trim;
-            } else {
-                $items = [$trim];
-            }
-        }
-        if (!is_array($items) || empty($items)) {
-            return null;
-        }
-        $escaped = array_map(function($val) {
-            $v = str_replace(['\\', '"'], ['\\\\', '\\"'], (string)$val);
-            return '"' . $v . '"';
-        }, array_values($items));
-        return '{' . implode(',', $escaped) . '}';
+        return PgArrayHelper::encode($items);
     }
 
     /**
@@ -1713,7 +2121,8 @@ class ApiPegawaiController extends Controller
     }
 
     /**
-     * Menormalkan kolom ARRAY PostgreSQL menjadi array JSON PHP bersih.
+     * Menormalkan kolom ARRAY PostgreSQL menjadi array JSON PHP bersih
+     * serta menyertakan riwayat status pengaduan secara utuh.
      */
     protected function normalizePengaduanRows($rows): array
     {
@@ -1722,28 +2131,32 @@ class ApiPegawaiController extends Controller
             'investigasi_foto', 'investigasi_video', 'investigasi_voice', 'investigasi_dokumen',
             'hasil_foto', 'hasil_dokumen', 'hasil_voice', 'hasil_video'
         ];
-        return collect($rows)->map(function ($row) use ($arrayFields) {
+
+        $ids = collect($rows)->pluck('id')->filter()->values()->all();
+        $riwayatByPengaduan = [];
+        if (! empty($ids)) {
+            try {
+                $riwayatRows = DB::table('riwayat_status_pengaduan')
+                    ->whereIn('pengaduan_id', $ids)
+                    ->orderBy('tanggal', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->get();
+                foreach ($riwayatRows as $r) {
+                    $riwayatByPengaduan[$r->pengaduan_id][] = (array) $r;
+                }
+            } catch (\Throwable $e) {
+                $riwayatByPengaduan = [];
+            }
+        }
+
+        return collect($rows)->map(function ($row) use ($arrayFields, $riwayatByPengaduan) {
             $arr = (array) $row;
             foreach ($arrayFields as $f) {
-                $val = $arr[$f] ?? null;
-                if (empty($val) || $val === '{}' || $val === '[]' || $val === 'null') {
-                    $arr[$f] = [];
-                } elseif (is_string($val)) {
-                    $trim = trim($val);
-                    if (str_starts_with($trim, '[') && str_ends_with($trim, ']')) {
-                        $decoded = json_decode($trim, true);
-                        $arr[$f] = is_array($decoded) ? $decoded : [];
-                    } elseif (str_starts_with($trim, '{') && str_ends_with($trim, '}')) {
-                        $inner = trim(substr($trim, 1, -1));
-                        $arr[$f] = empty($inner) ? [] : array_values(array_filter(array_map(function($s) {
-                            return trim(trim($s), '"\'');
-                        }, explode(',', $inner))));
-                    } else {
-                        $arr[$f] = [$trim];
-                    }
-                } elseif (!is_array($val)) {
-                    $arr[$f] = [];
-                }
+                $arr[$f] = PgArrayHelper::parse($arr[$f] ?? null);
+            }
+            $rowId = $arr['id'] ?? null;
+            if ($rowId !== null && ! isset($arr['riwayat_status'])) {
+                $arr['riwayat_status'] = $riwayatByPengaduan[$rowId] ?? [];
             }
             return $arr;
         })->all();
@@ -1773,63 +2186,76 @@ class ApiPegawaiController extends Controller
                 $categories = ($divisiKadiv === 'teknik')
                     ? ['Pelanggaran Teknik']
                     : ['Pelanggaran Administrasi', 'Umum'];
-                $query->where(function ($q) use ($categories, $divisiKadiv, $authUser) {
+                $userName = trim((string) ($authUser->name ?? $authUser->nama ?? ''));
+                $userNik = trim((string) ($authUser->nik ?? ''));
+                $query->where(function ($q) use ($categories, $divisiKadiv, $authUser, $userName, $userNik) {
                     $q->whereIn('kategori', $categories)
-                        ->orWhere(function ($sub) use ($divisiKadiv, $authUser) {
-                            $sub->where('status', 'investigasiBerjalan')
-                                ->where(function ($s) use ($divisiKadiv, $authUser) {
-                                    $s->where(function ($k) use ($divisiKadiv) {
-                                        $k->where('eksekutor', 'kadiv')
-                                          ->whereRaw('LOWER(COALESCE(eksekutor_divisi_kadiv, \'\')) = ?', [strtolower($divisiKadiv)]);
-                                    });
-                                    if (!empty($authUser->id) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string)$authUser->id)) {
-                                        $s->orWhere('executor_id', (string) $authUser->id);
-                                    }
-                                    $s->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->name ?? $authUser->nama ?? '') . '%')
-                                      ->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->nik ?? '') . '%');
-                                });
-                        })->orWhere(function ($sub) use ($divisiKadiv, $authUser) {
-                            $sub->where('status', 'tindakLanjutBerjalan')
-                                ->where(function ($s) use ($divisiKadiv, $authUser) {
-                                    $s->where(function ($k) use ($divisiKadiv) {
-                                        $k->where('eksekutor_tindak_lanjut', 'kadiv')
-                                          ->whereRaw('LOWER(COALESCE(eksekutor_tindak_lanjut_divisi_kadiv, \'\')) = ?', [strtolower($divisiKadiv)]);
-                                    });
-                                    if (!empty($authUser->id) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string)$authUser->id)) {
-                                        $s->orWhere('executor_id', (string) $authUser->id);
-                                    }
-                                    $s->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->name ?? $authUser->nama ?? '') . '%')
-                                      ->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->nik ?? '') . '%');
-                                });
+                        ->orWhere(function ($sub) use ($divisiKadiv) {
+                            $sub->where('eksekutor', 'kadiv')
+                                ->whereRaw('LOWER(COALESCE(eksekutor_divisi_kadiv, \'\')) = ?', [strtolower((string) $divisiKadiv)]);
+                        })
+                        ->orWhere(function ($sub) use ($divisiKadiv) {
+                            $sub->where('eksekutor_tindak_lanjut', 'kadiv')
+                                ->whereRaw('LOWER(COALESCE(eksekutor_tindak_lanjut_divisi_kadiv, \'\')) = ?', [strtolower((string) $divisiKadiv)]);
                         });
+                    if (!empty($authUser->id) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string) $authUser->id)) {
+                        $q->orWhere('executor_id', (string) $authUser->id);
+                    }
+                    if ($userName !== '') {
+                        $q->orWhereRaw("LOWER(COALESCE(petugas_investigasi, '')) LIKE ?", ['%' . strtolower($userName) . '%']);
+                    }
+                    if ($userNik !== '') {
+                        $q->orWhereRaw("LOWER(COALESCE(petugas_investigasi, '')) LIKE ?", ['%' . strtolower($userNik) . '%']);
+                    }
                 });
             } elseif ($dbRole === 'kspi') {
                 $query->whereIn('status', [
                     'reviewKspi', 'telaahAwalKspi', 'menungguReviewKspi', 'menungguPilihEksekutor',
                     'ditolakDirektur', 'peninjauanKembali', 'menungguInvestigasi', 'investigasiBerjalan',
-                    'revisiInvestigasi', 'hasilInvestigasiMasuk', 'tindakLanjutBerjalan', 'selesai', 'arsip',
-                    'menungguDirutTahap1', 'menungguDirutTahap2', 'menungguPilihEksekutorTindakLanjut',
+                    'revisiInvestigasi', 'hasilInvestigasiMasuk', 'tindakLanjutBerjalan',
+                    'menungguDirutTahap1', 'disposisiDirutTahap1',
+                    'menungguDirutTahap2', 'putusanDirutTahap2', 'menungguPilihEksekutorTindakLanjut',
+                    'menungguSdm', 'sdmPemberianSanksi', 'tindakLanjutSdm',
+                    'selesai', 'arsip',
                 ]);
             } elseif ($dbRole === 'direktur') {
-                $query->whereIn('status', [
-                    'menungguDirutTahap1', 'menungguDirutTahap2', 'menungguPilihEksekutorTindakLanjut',
-                    'disposisiDirutTahap1', 'putusanDirutTahap2',
-                    'selesai', 'arsip',
-                    'investigasiBerjalan', 'tindakLanjutBerjalan', 'menungguReviewKspi', 'reviewKspi', 'menungguSdm'
-                ]);
+                $query->where(function ($q) {
+                    $q->whereIn('status', [
+                        'menungguDirutTahap1', 'disposisiDirutTahap1',
+                        'menungguPilihEksekutor',
+                        'menungguInvestigasi', 'investigasiBerjalan', 'revisiInvestigasi',
+                        'menungguReviewKspi', 'hasilInvestigasiMasuk',
+                        'menungguDirutTahap2', 'putusanDirutTahap2', 'ditolakDirektur', 'peninjauanKembali',
+                        'menungguPilihEksekutorTindakLanjut', 'tindakLanjutBerjalan',
+                        'menungguSdm', 'sdmPemberianSanksi', 'tindakLanjutSdm',
+                        'selesai', 'arsip',
+                    ])
+                        ->orWhereNotNull('keputusan_dirut_tahap1')
+                        ->orWhereNotNull('keputusan_dirut_tahap2');
+                });
             } elseif ($dbRole === 'tpdpk') {
-                $query->where(function ($q) use ($authUser) {
+                $userName = trim((string) ($authUser->name ?? $authUser->nama ?? ''));
+                $userNik = trim((string) ($authUser->nik ?? ''));
+                $query->where(function ($q) use ($authUser, $userName, $userNik) {
                     $q->where('eksekutor', 'tpdpk')
-                        ->orWhere('eksekutor_tindak_lanjut', 'tpdpk');
-                    if (!empty($authUser->id) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string)$authUser->id)) {
+                        ->orWhere('eksekutor_tindak_lanjut', 'tpdpk')
+                        ->orWhere('status', 'menungguInvestigasi');
+                    if (!empty($authUser->id) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', (string) $authUser->id)) {
                         $q->orWhere('executor_id', (string) $authUser->id);
                     }
-                    $q->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->name ?? $authUser->nama ?? '') . '%')
-                      ->orWhere('petugas_investigasi', 'ilike', '%' . ($authUser->nik ?? '') . '%')
-                      ->orWhereIn('status', ['menungguInvestigasi', 'investigasiBerjalan', 'revisiInvestigasi', 'tindakLanjutBerjalan', 'selesai', 'arsip']);
+                    if ($userName !== '') {
+                        $q->orWhereRaw("LOWER(COALESCE(petugas_investigasi, '')) LIKE ?", ['%' . strtolower($userName) . '%']);
+                    }
+                    if ($userNik !== '') {
+                        $q->orWhereRaw("LOWER(COALESCE(petugas_investigasi, '')) LIKE ?", ['%' . strtolower($userNik) . '%']);
+                    }
                 });
             } elseif ($dbRole === 'sdm' || $userLevel === '1') {
-                $query->whereIn('status', ['sdmPemberianSanksi', 'tindakLanjutSdm', 'selesai', 'menungguSdm']);
+                $query->where(function ($q) {
+                    $q->whereIn('status', ['menungguSdm', 'sdmPemberianSanksi', 'tindakLanjutSdm', 'selesai'])
+                        ->orWhereNotNull('nomor_surat_putusan')
+                        ->orWhereNotNull('file_surat_putusan');
+                });
             }
 
             $raw = $query->orderByDesc('created_at')->get();
@@ -1858,6 +2284,54 @@ class ApiPegawaiController extends Controller
             'success' => true,
             'message' => 'Data pengaduan berhasil diambil',
             'data' => $data,
+        ]);
+    }
+
+    /**
+     * Detail pengaduan tunggal beserta lampiran bersih dan riwayat status.
+     */
+    public function showPengaduan(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal: Sesi tidak valid.'], 401);
+        }
+
+        $row = DB::table('pengaduan_pegawai')
+            ->select(
+                'pengaduan_pegawai.*',
+                DB::raw("(SELECT keterangan FROM riwayat_status_pengaduan WHERE pengaduan_id = pengaduan_pegawai.id AND keterangan IS NOT NULL AND TRIM(keterangan) != '' ORDER BY id DESC LIMIT 1) as keterangan_terakhir")
+            )
+            ->where('id', $id)
+            ->first();
+
+        if (! $row) {
+            return response()->json(['success' => false, 'message' => 'Pengaduan tidak ditemukan.'], 404);
+        }
+
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower($authUser->role ?? '');
+        $isManager = in_array($userLevel, ['1', '7']) ||
+            in_array($dbRole, ['sdm', 'admin', 'direktur', 'kspi', 'kadiv', 'kadivkategori', 'tpdpk']);
+        $isPelapor = ((string) ($row->pelapor_id ?? '') === (string) $authUser->id) ||
+            ((string) ($row->nik ?? '') === (string) $authUser->nik);
+        $isTerlapor = ! empty($row->nik_pelaku) && (string) $row->nik_pelaku === (string) $authUser->nik;
+        $isExecutor = (! empty($row->executor_id) && (string) $row->executor_id === (string) $authUser->id) ||
+            (! empty($row->petugas_investigasi) && ! empty($authUser->nik) && str_contains((string) $row->petugas_investigasi, (string) $authUser->nik));
+
+        if (! $isManager && ! $isPelapor && ! $isTerlapor && ! $isExecutor) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Anda tidak memiliki wewenang melihat pengaduan ini.',
+            ], 403);
+        }
+
+        $normalized = $this->normalizePengaduanRows([$row]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Detail pengaduan berhasil diambil',
+            'data' => $normalized[0] ?? (array) $row,
         ]);
     }
 
@@ -1904,6 +2378,8 @@ class ApiPegawaiController extends Controller
 
         $fotoBukti = $request->input('foto_bukti');
         $dokumenPendukung = $request->input('dokumen_pendukung');
+        $videoBukti = $request->input('video_bukti');
+        $voiceNote = $request->input('voice_note');
 
         if ($err = $this->validateDokumenFiles($dokumenPendukung)) {
             return response()->json([
@@ -1929,6 +2405,8 @@ class ApiPegawaiController extends Controller
             'anonim' => $anonim,
             'foto_bukti' => $this->toPgArray($fotoBukti),
             'dokumen_pendukung' => $this->toPgArray($dokumenPendukung),
+            'video_bukti' => $this->toPgArray($videoBukti),
+            'voice_note' => $this->toPgArray($voiceNote),
             'status' => $status,
             'created_at' => $now,
             'updated_at' => $now,
@@ -1956,6 +2434,11 @@ class ApiPegawaiController extends Controller
             $pegawai->role ?? 'Pegawai',
             $request->header('X-Device-Info') ?: ($request->header('User-Agent') ?: 'SIMPEG Mobile App')
         );
+
+        $createdRow = DB::table('pengaduan_pegawai')->where('id', $id)->first();
+        if ($createdRow) {
+            $this->dispatchPengaduanNotification($createdRow, $status, 'Pengaduan dibuat');
+        }
 
         return response()->json([
             'success' => true,
@@ -2014,9 +2497,10 @@ class ApiPegawaiController extends Controller
         }
 
         $allowedExtra = [
-            'executor_id',
+            'executor_id', 'kategori_divisi',
             'keputusan_dirut_tahap1', 'catatan_dirut_tahap1',
             'keputusan_dirut_tahap2', 'catatan_dirut_tahap2',
+            'alasan_penolakan_direktur', 'catatan_peninjauan_kembali', 'tindak_lanjut_diminta',
             'eksekutor', 'petugas_investigasi', 'hasil_investigasi',
             'kesimpulan_investigasi', 'catatan_review_kspi',
             'catatan_review_hasil_kspi', 'eksekutor_tindak_lanjut',
@@ -2124,6 +2608,12 @@ class ApiPegawaiController extends Controller
         );
 
         $updatedRow = DB::table('pengaduan_pegawai')->where('id', $id)->first();
+        $statusChanged = ! empty($statusBaru) && $statusBaru !== $statusLama;
+        $kategoriChanged = ! empty($kategoriBaru) && $kategoriBaru !== ($pengaduan->kategori ?? null);
+        if ($updatedRow && ($statusChanged || $kategoriChanged)) {
+            $effectiveStatus = $statusBaru ?: $statusLama;
+            $this->dispatchPengaduanNotification($updatedRow, (string) $effectiveStatus, $aksi, $catatan);
+        }
         $normalizedData = $this->normalizePengaduanRows([$updatedRow]);
 
         return response()->json([
@@ -2131,6 +2621,101 @@ class ApiPegawaiController extends Controller
             'message' => 'Status pengaduan berhasil diperbarui.',
             'data' => $normalizedData[0] ?? (array) $updatedRow,
         ]);
+    }
+
+    /**
+     * Dispatch OneSignal + DB `notifikasi` untuk setiap perpindahan status pengaduan dari mobile.
+     */
+    protected function dispatchPengaduanNotification(object $p, string $statusBaru, string $aksi, ?string $catatan = null): void
+    {
+        if (! class_exists(OneSignalService::class)) {
+            return;
+        }
+
+        try {
+            $id = (int) $p->id;
+            $nomor = (string) ($p->nomor_pengaduan ?? "PGD-{$id}");
+            $customData = [
+                'type' => 'pengaduan',
+                'id' => (string) $id,
+                'pengaduan_id' => $id,
+                'nomor' => $nomor,
+            ];
+
+            $kategoriLower = strtolower((string) ($p->kategori ?? ''));
+            $divisiFromKategori = str_contains($kategoriLower, 'teknik') ? 'teknik' : 'administrasi';
+
+            $statusLower = strtolower(trim($statusBaru));
+            $judul = "Update Pengaduan {$nomor}";
+            $pesan = "{$aksi} ({$nomor})." . (! empty($catatan) ? " Catatan: {$catatan}" : '');
+
+            // Notifikasi ke pelapor (jika ada NIK)
+            if (! empty($p->nik)) {
+                OneSignalService::kirimNotifikasiPegawai(
+                    (string) $p->nik,
+                    $judul,
+                    $pesan,
+                    $customData
+                );
+            }
+
+            // Notifikasi ke role/pihak tujuan tahapan berikutnya
+            if ($statusLower === 'menunggukadiv' || $statusLower === 'menungguverifikasikadiv') {
+                OneSignalService::kirimNotifikasiRole(
+                    ['kadiv'],
+                    "Pengaduan Baru {$nomor}",
+                    "Pengaduan baru ({$p->judul}) masuk dan menunggu verifikasi Kadiv.",
+                    $customData,
+                    $divisiFromKategori
+                );
+            } elseif ($statusLower === 'reviewkspi' || $statusLower === 'menungguriviewkspi' || $statusLower === 'menunggureviewkspi' || $statusLower === 'menunggupiliheksekutor' || $statusLower === 'menunggupiliheksekutortindaklanjut') {
+                OneSignalService::kirimNotifikasiRole(
+                    ['kspi'],
+                    "Pengaduan {$nomor} Perlu Tindakan KSPI",
+                    "{$aksi} pada pengaduan {$nomor}.",
+                    $customData
+                );
+            } elseif ($statusLower === 'menunggudiruttahap1' || $statusLower === 'menunggudiruttahap2') {
+                OneSignalService::kirimNotifikasiRole(
+                    ['direktur'],
+                    "Pengaduan {$nomor} Menunggu Direktur",
+                    "{$aksi} pada pengaduan {$nomor}.",
+                    $customData
+                );
+            } elseif (in_array($statusLower, ['investigasiberjalan', 'tindaklanjutberjalan', 'tindaklanjut', 'revisiinvestigasi', 'menungguinvestigasi'], true)) {
+                $executorNik = null;
+                if (! empty($p->executor_id)) {
+                    $executorNik = DB::table('pegawai')->where('id', $p->executor_id)->value('nik');
+                }
+                if (! empty($executorNik)) {
+                    OneSignalService::kirimNotifikasiPegawai(
+                        (string) $executorNik,
+                        "Penugasan Pengaduan {$nomor}",
+                        "Anda ditugaskan pada pengaduan {$nomor}: {$aksi}.",
+                        ['type' => 'task', 'pengaduan_id' => $id, 'nomor' => $nomor]
+                    );
+                } else {
+                    $ekRole = strtolower((string) ($p->eksekutor ?: 'tpdpk'));
+                    $ekDivisi = $ekRole === 'kadiv' ? ($p->eksekutor_divisi_kadiv ?? $divisiFromKategori) : null;
+                    OneSignalService::kirimNotifikasiRole(
+                        [$ekRole],
+                        "Tugas Pengaduan {$nomor}",
+                        "{$aksi} pada pengaduan {$nomor}.",
+                        $customData,
+                        $ekDivisi
+                    );
+                }
+            } elseif ($statusLower === 'menunggusdm') {
+                OneSignalService::kirimNotifikasiRole(
+                    ['sdm'],
+                    "Pengaduan {$nomor} Diteruskan ke SDM",
+                    "Pengaduan {$nomor} menunggu tindak lanjut / Surat Putusan Sanksi dari SDM.",
+                    $customData
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::warning('ApiPegawaiController dispatchPengaduanNotification failed: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -2325,19 +2910,7 @@ class ApiPegawaiController extends Controller
                     }
 
                     // Parse target_roles (bisa berupa format array PostgreSQL {a,b,c} atau JSON)
-                    $targetRoles = [];
-                    if (! empty($p->target_roles)) {
-                        if (is_array($p->target_roles)) {
-                            $targetRoles = $p->target_roles;
-                        } else {
-                            $cleanRoles = trim((string) $p->target_roles, '{}[]');
-                            if (! empty($cleanRoles)) {
-                                $targetRoles = array_map(function ($r) {
-                                    return trim($r, " \t\n\r\0\x0B\"'");
-                                }, explode(',', $cleanRoles));
-                            }
-                        }
-                    }
+                    $targetRoles = PgArrayHelper::parse($p->target_roles ?? null);
 
                     return [
                         'id' => $p->id,
@@ -2408,6 +2981,113 @@ class ApiPegawaiController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Pengumuman ditandai sebagai telah dibaca.',
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Daftar Notifikasi In-App Pegawai dari PostgreSQL `notifikasi`.
+     */
+    public function getNotifikasi(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal: Sesi tidak valid.'], 401);
+        }
+
+        $limit = min(max((int) $request->query('limit', 50), 1), 100);
+
+        try {
+            $unreadCount = DB::table('notifikasi')
+                ->where('untuk_pegawai_id', $authUser->id)
+                ->where('dibaca', false)
+                ->count();
+
+            $rows = DB::table('notifikasi')
+                ->where('untuk_pegawai_id', $authUser->id)
+                ->orderByDesc('waktu')
+                ->orderByDesc('id')
+                ->limit($limit)
+                ->get()
+                ->map(function ($n) {
+                    $meta = \App\Http\Controllers\NotifikasiController::resolveMeta($n);
+                    return [
+                        'id' => (int) $n->id,
+                        'untuk_pegawai_id' => (string) $n->untuk_pegawai_id,
+                        'judul' => (string) ($n->judul ?? ''),
+                        'pesan' => (string) ($n->pesan ?? ''),
+                        'dibaca' => (bool) ($n->dibaca ?? false),
+                        'waktu' => (string) ($n->waktu ?? $n->created_at ?? now()->toIso8601String()),
+                        'pengumuman_id' => isset($n->pengumuman_id) ? (int) $n->pengumuman_id : null,
+                        'pengaduan_id' => isset($n->pengaduan_id) ? (int) $n->pengaduan_id : null,
+                        'task_id' => isset($n->task_id) ? (int) $n->task_id : null,
+                        'type' => $meta['type'] ?? 'general',
+                    ];
+                })
+                ->values();
+
+            return response()->json([
+                'success' => true,
+                'unread_count' => $unreadCount,
+                'data' => $rows,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('ApiPegawaiController getNotifikasi error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengambil notifikasi: ' . $e->getMessage(),
+                'unread_count' => 0,
+                'data' => [],
+            ], 500);
+        }
+    }
+
+    /**
+     * Tandai satu notifikasi milik user terautentikasi sebagai dibaca.
+     */
+    public function markNotifikasiRead(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        try {
+            $updated = DB::table('notifikasi')
+                ->where('id', (int) $id)
+                ->where('untuk_pegawai_id', $authUser->id)
+                ->update(['dibaca' => true]);
+
+            return response()->json([
+                'success' => true,
+                'updated' => $updated > 0,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Tandai semua notifikasi milik user terautentikasi sebagai dibaca.
+     */
+    public function markAllNotifikasiRead(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        try {
+            $updated = DB::table('notifikasi')
+                ->where('untuk_pegawai_id', $authUser->id)
+                ->where('dibaca', false)
+                ->update(['dibaca' => true]);
+
+            return response()->json([
+                'success' => true,
+                'updated_count' => $updated,
             ]);
         } catch (\Throwable $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 500);

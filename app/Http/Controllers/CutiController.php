@@ -269,6 +269,15 @@ class CutiController extends Controller
                     "Pegawai {$pegawai->name} ({$targetNik}) mengajukan {$validated['jenis']}.",
                     ['type' => 'cuti', 'id' => (string)$insertedId]
                 );
+            } elseif (! empty($targetNik) && class_exists(\App\Services\OneSignalService::class)) {
+                $tglMulaiFmt = Carbon::parse($validated['tanggal_mulai'])->format('d/m/Y');
+                $tglSelesaiFmt = Carbon::parse($validated['tanggal_selesai'])->format('d/m/Y');
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $targetNik,
+                    'Surat Cuti Diterbitkan ✅',
+                    "{$validated['jenis']} ({$tglMulaiFmt} s/d {$tglSelesaiFmt}) Anda telah dicatat & diterbitkan oleh SDM.",
+                    ['type' => 'cuti', 'id' => (string) $insertedId, 'status' => $status]
+                );
             }
 
             return redirect()->route('cuti.index')
@@ -339,8 +348,15 @@ class CutiController extends Controller
             $tglSelesaiFmt = $cutiRow->tanggal_selesai ? Carbon::parse($cutiRow->tanggal_selesai)->format('d/m/Y') : '-';
             $pesanNotif = "Pengajuan {$cutiRow->jenis} ({$tglMulaiFmt} s/d {$tglSelesaiFmt}) Anda telah {$statusLabel} oleh Bagian SDM.{$catatanText}";
 
-            // 1. Simpan ke tabel `notifikasi` Supabase (Pusat Notifikasi Web & In-App Mobile)
-            if (!empty($targetPegawaiId)) {
+            // Kirim Push Notification OneSignal ke Mobile Phone (sekaligus sinkronisasi ke tabel `notifikasi`)
+            if (!empty($cutiRow->nik) && class_exists(\App\Services\OneSignalService::class)) {
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $cutiRow->nik,
+                    "Pengajuan Cuti {$statusLabel} {$statusIcon}",
+                    $pesanNotif,
+                    ['type' => 'cuti', 'id' => (string)$id, 'status' => $validated['status']]
+                );
+            } elseif (!empty($targetPegawaiId)) {
                 DB::table('notifikasi')->insert([
                     'untuk_pegawai_id' => $targetPegawaiId,
                     'judul'            => "Pengajuan Cuti {$statusLabel} {$statusIcon}",
@@ -349,16 +365,6 @@ class CutiController extends Controller
                     'waktu'            => now(),
                     'created_at'       => now(),
                 ]);
-            }
-
-            // 2. Kirim Push Notification OneSignal ke Mobile Phone
-            if (!empty($cutiRow->nik) && class_exists(\App\Services\OneSignalService::class)) {
-                \App\Services\OneSignalService::kirimNotifikasiPegawai(
-                    $cutiRow->nik,
-                    "Pengajuan Cuti {$statusLabel}",
-                    $pesanNotif,
-                    ['type' => 'cuti', 'id' => (string)$id, 'status' => $validated['status']]
-                );
             }
 
             // 3. Catat di Audit Trail

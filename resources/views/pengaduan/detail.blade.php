@@ -234,22 +234,38 @@
 
             {{-- Lampiran Bukti --}}
             @php
-                $fotoBukti = !empty($pengaduan->foto_bukti) ? (is_array($pengaduan->foto_bukti) ? $pengaduan->foto_bukti : json_decode($pengaduan->foto_bukti, true)) : [];
-                $dokumen = !empty($pengaduan->dokumen_pendukung) ? (is_array($pengaduan->dokumen_pendukung) ? $pengaduan->dokumen_pendukung : json_decode($pengaduan->dokumen_pendukung, true)) : [];
+                $fotoBukti = \App\Support\PgArrayHelper::parse($pengaduan->foto_bukti ?? null);
+                $dokumen = \App\Support\PgArrayHelper::parse($pengaduan->dokumen_pendukung ?? null);
+                $videoBukti = \App\Support\PgArrayHelper::parse($pengaduan->video_bukti ?? null);
+                $voiceNote = \App\Support\PgArrayHelper::parse($pengaduan->voice_note ?? null);
             @endphp
 
-            @if (!empty($fotoBukti) || !empty($dokumen))
+            @if (!empty($fotoBukti) || !empty($dokumen) || !empty($videoBukti) || !empty($voiceNote))
                 <div style="margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
                     <label style="font-size:12.5px; font-weight:700; color:#1e293b; display:block; margin-bottom:8px;">Berkas Bukti Terlampir:</label>
                     <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                        @foreach ($fotoBukti as $f)
-                            <a href="{{ $f }}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f0f9ff; border:1px solid #bae6fd; color:#0369a1; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
-                                Lihat Foto Bukti
+                        @foreach ($fotoBukti as $idx => $f)
+                            @php $fName = \App\Support\PgArrayHelper::extractFileName($f, 'Foto_Bukti_' . ($idx + 1) . '.jpg'); @endphp
+                            <a href="{{ $f }}" data-attachment-name="{{ $fName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f0f9ff; border:1px solid #bae6fd; color:#0369a1; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
+                                Lihat Foto Bukti #{{ $idx + 1 }}
                             </a>
                         @endforeach
-                        @foreach ($dokumen as $d)
-                            <a href="{{ $d }}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
-                                Unduh Dokumen
+                        @foreach ($dokumen as $idx => $d)
+                            @php $dName = \App\Support\PgArrayHelper::extractFileName($d, 'Dokumen_' . ($idx + 1) . '.pdf'); @endphp
+                            <a href="{{ $d }}" data-attachment-name="{{ $dName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
+                                Unduh {{ $dName }}
+                            </a>
+                        @endforeach
+                        @foreach ($videoBukti as $idx => $v)
+                            @php $vName = \App\Support\PgArrayHelper::extractFileName($v, 'Video_' . ($idx + 1) . '.mp4'); @endphp
+                            <a href="{{ $v }}" data-attachment-name="{{ $vName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#fff7ed; border:1px solid #fed7aa; color:#c2410c; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
+                                Putar / Unduh Video #{{ $idx + 1 }}
+                            </a>
+                        @endforeach
+                        @foreach ($voiceNote as $idx => $vo)
+                            @php $voName = \App\Support\PgArrayHelper::extractFileName($vo, 'Voice_Note_' . ($idx + 1) . '.m4a'); @endphp
+                            <a href="{{ $vo }}" data-attachment-name="{{ $voName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#faf5ff; border:1px solid #e9d5ff; color:#7e22ce; padding:6px 12px; border-radius:6px; font-size:12px; text-decoration:none; font-weight:600;">
+                                Putar / Unduh Voice Note #{{ $idx + 1 }}
                             </a>
                         @endforeach
                     </div>
@@ -298,10 +314,10 @@
 
                 {{-- Bukti-Bukti Investigasi (Foto, Video, Voice Note, Dokumen) --}}
                 @php
-                    $invFoto = !empty($pengaduan->investigasi_foto) ? (is_array($pengaduan->investigasi_foto) ? $pengaduan->investigasi_foto : json_decode($pengaduan->investigasi_foto, true)) : [];
-                    $invVideo = !empty($pengaduan->investigasi_video) ? (is_array($pengaduan->investigasi_video) ? $pengaduan->investigasi_video : json_decode($pengaduan->investigasi_video, true)) : [];
-                    $invVoice = !empty($pengaduan->investigasi_voice) ? (is_array($pengaduan->investigasi_voice) ? $pengaduan->investigasi_voice : json_decode($pengaduan->investigasi_voice, true)) : [];
-                    $invDok = !empty($pengaduan->investigasi_dokumen) ? (is_array($pengaduan->investigasi_dokumen) ? $pengaduan->investigasi_dokumen : json_decode($pengaduan->investigasi_dokumen, true)) : [];
+                    $invFoto = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_foto ?? null);
+                    $invVideo = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_video ?? null);
+                    $invVoice = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_voice ?? null);
+                    $invDok = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_dokumen ?? null);
                 @endphp
 
                 @if (!empty($invFoto) || !empty($invVideo) || !empty($invVoice) || !empty($invDok))
@@ -316,7 +332,8 @@
                                 <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Foto Bukti Pemeriksaan:</div>
                                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                     @foreach ($invFoto as $idx => $f)
-                                        <a href="{{ $f }}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:5px 10px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
+                                        @php $invFName = \App\Support\PgArrayHelper::extractFileName($f, 'Foto_Investigasi_' . ($idx + 1) . '.jpg'); @endphp
+                                        <a href="{{ $f }}" data-attachment-name="{{ $invFName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:5px 10px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
                                             <span>Foto {{ $idx + 1 }}</span>
                                         </a>
                                     @endforeach
@@ -368,8 +385,9 @@
                                 <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Berkas Dokumen & BAP Resmi:</div>
                                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                     @foreach ($invDok as $idx => $doc)
-                                        <a href="{{ $doc }}" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:5px 12px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
-                                            Unduh BAP / Berkas #{{ $idx + 1 }}
+                                        @php $invDocName = \App\Support\PgArrayHelper::extractFileName($doc, 'Dokumen_Investigasi_' . ($idx + 1) . '.pdf'); @endphp
+                                        <a href="{{ $doc }}" data-attachment-name="{{ $invDocName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:5px 12px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
+                                            Unduh BAP / {{ $invDocName }}
                                         </a>
                                     @endforeach
                                 </div>
@@ -417,8 +435,9 @@
                 @endif
 
                 @if (!empty($pengaduan->file_surat_putusan))
+                    @php $skName = \App\Support\PgArrayHelper::extractFileName($pengaduan->file_surat_putusan, 'Surat_Putusan_Sanksi.pdf'); @endphp
                     <div style="margin-top:10px;">
-                        <a href="{{ $pengaduan->file_surat_putusan }}" target="_blank" style="display:inline-flex; align-items:center; gap:8px; background:#0284c7; color:#fff; padding:8px 16px; border-radius:8px; font-size:12.5px; font-weight:700; text-decoration:none; box-shadow:0 2px 4px rgba(2,132,199,0.2);">
+                        <a href="{{ $pengaduan->file_surat_putusan }}" data-attachment-name="{{ $skName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:8px; background:#0284c7; color:#fff; padding:8px 16px; border-radius:8px; font-size:12.5px; font-weight:700; text-decoration:none; box-shadow:0 2px 4px rgba(2,132,199,0.2);">
                             <span>Unduh Berkas Surat Putusan Sanksi</span>
                         </a>
                     </div>
@@ -1594,4 +1613,43 @@
     </div>
 
 </div>
+
+<script>
+function handlePengaduanAttachmentClick(event, el) {
+    var href = el.getAttribute('href') || '';
+    if (!href.startsWith('data:')) {
+        return true;
+    }
+    event.preventDefault();
+    try {
+        var commaIdx = href.indexOf(',');
+        if (commaIdx === -1) return false;
+        var header = href.substring(5, commaIdx);
+        var mime = (header.split(';')[0] || 'application/octet-stream').trim();
+        var b64 = href.substring(commaIdx + 1).replace(/\s+/g, '');
+        var bin = atob(b64);
+        var len = bin.length;
+        var bytes = new Uint8Array(len);
+        for (var i = 0; i < len; i++) {
+            bytes[i] = bin.charCodeAt(i);
+        }
+        var blob = new Blob([bytes], { type: mime });
+        var blobUrl = URL.createObjectURL(blob);
+        var fileName = el.getAttribute('data-attachment-name') || 'lampiran';
+        if (mime.startsWith('image/') || mime === 'application/pdf' || mime.startsWith('video/') || mime.startsWith('audio/')) {
+            window.open(blobUrl, '_blank');
+        } else {
+            var a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+    } catch (err) {
+        alert('Gagal membuka berkas lampiran: ' + err);
+    }
+    return false;
+}
+</script>
 @endsection

@@ -321,6 +321,16 @@ class SanksiController extends Controller
                     'tingkat' => $validated['jenis_sanksi'] ?? 'Internal',
                     'created_at' => now(),
                 ]);
+
+                $targetNik = $pegawai['nik'] ?? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $dbPegId)->value('nik');
+                if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $targetNik,
+                        'Catatan Sanksi Kepegawaian',
+                        "Data sanksi ({$validated['jenis_sanksi']}) tanggal {$validated['tanggal']} telah dicatat oleh SDM.",
+                        ['type' => 'sanksi']
+                    );
+                }
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('DB insert sanksi failed: ' . $e->getMessage());
             }
@@ -368,6 +378,17 @@ class SanksiController extends Controller
                 'keterangan' => $validated['keterangan'] ?? '-',
                 'tingkat' => $validated['jenis_sanksi'] ?? 'Internal',
             ]);
+
+            $resolvedPegId = $dbPegId ?: \Illuminate\Support\Facades\DB::table('sanksi')->where('id', $id)->value('pegawai_id');
+            $targetNik = $pegawai['nik'] ?? ($resolvedPegId ? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $resolvedPegId)->value('nik') : null);
+            if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $targetNik,
+                    'Pembaruan Catatan Sanksi',
+                    "Data sanksi ({$validated['jenis_sanksi']}) tanggal {$validated['tanggal']} telah diperbarui oleh SDM.",
+                    ['type' => 'sanksi']
+                );
+            }
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('DB update sanksi failed: ' . $e->getMessage());
         }
