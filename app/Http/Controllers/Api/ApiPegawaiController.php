@@ -2149,7 +2149,10 @@ class ApiPegawaiController extends Controller
             }
         }
 
-        return collect($rows)->map(function ($row) use ($arrayFields, $riwayatByPengaduan) {
+        $rowsArray = is_array($rows) ? $rows : $rows->all();
+        $investigasiByPengaduan = \App\Support\PengaduanInvestigasiHelper::getHistoryMapForRows($rowsArray);
+
+        return collect($rows)->map(function ($row) use ($arrayFields, $riwayatByPengaduan, $investigasiByPengaduan) {
             $arr = (array) $row;
             foreach ($arrayFields as $f) {
                 $arr[$f] = PgArrayHelper::parse($arr[$f] ?? null);
@@ -2157,6 +2160,9 @@ class ApiPegawaiController extends Controller
             $rowId = $arr['id'] ?? null;
             if ($rowId !== null && ! isset($arr['riwayat_status'])) {
                 $arr['riwayat_status'] = $riwayatByPengaduan[$rowId] ?? [];
+            }
+            if ($rowId !== null && ! isset($arr['riwayat_investigasi'])) {
+                $arr['riwayat_investigasi'] = $investigasiByPengaduan[$rowId] ?? [];
             }
             return $arr;
         })->all();
@@ -2214,7 +2220,7 @@ class ApiPegawaiController extends Controller
                     'ditolakDirektur', 'peninjauanKembali', 'menungguInvestigasi', 'investigasiBerjalan',
                     'revisiInvestigasi', 'hasilInvestigasiMasuk', 'tindakLanjutBerjalan',
                     'menungguDirutTahap1', 'disposisiDirutTahap1',
-                    'menungguDirutTahap2', 'putusanDirutTahap2', 'menungguPilihEksekutorTindakLanjut',
+                    'menungguDirutTahap2', 'menungguDirutTahap3', 'putusanDirutTahap2', 'menungguPilihEksekutorTindakLanjut',
                     'menungguSdm', 'sdmPemberianSanksi', 'tindakLanjutSdm',
                     'selesai', 'arsip',
                 ]);
@@ -2225,7 +2231,7 @@ class ApiPegawaiController extends Controller
                         'menungguPilihEksekutor',
                         'menungguInvestigasi', 'investigasiBerjalan', 'revisiInvestigasi',
                         'menungguReviewKspi', 'hasilInvestigasiMasuk',
-                        'menungguDirutTahap2', 'putusanDirutTahap2', 'ditolakDirektur', 'peninjauanKembali',
+                        'menungguDirutTahap2', 'menungguDirutTahap3', 'putusanDirutTahap2', 'ditolakDirektur', 'peninjauanKembali',
                         'menungguPilihEksekutorTindakLanjut', 'tindakLanjutBerjalan',
                         'menungguSdm', 'sdmPemberianSanksi', 'tindakLanjutSdm',
                         'selesai', 'arsip',
@@ -2462,6 +2468,10 @@ class ApiPegawaiController extends Controller
             return response()->json(['success' => false, 'message' => 'Pengaduan tidak ditemukan.'], 404);
         }
 
+        if (is_array($request->input('extra'))) {
+            $request->merge($request->input('extra'));
+        }
+
         $now = now();
         $statusBaru = $request->input('status');
         $statusLama = $pengaduan->status;
@@ -2538,6 +2548,72 @@ class ApiPegawaiController extends Controller
                     $val = $this->toPgArray($val);
                 }
                 $updateData[$col] = $val;
+            }
+        }
+
+        $isPeninjauanKembaliRequest = ($statusLama === 'menungguDirutTahap2' && in_array($statusBaru, ['menungguPilihEksekutor', 'peninjauanKembali'], true))
+            || $request->filled('catatan_peninjauan_kembali');
+        if ($isPeninjauanKembaliRequest) {
+            if (empty($updateData['catatan_peninjauan_kembali']) && ! empty($catatan)) {
+                $updateData['catatan_peninjauan_kembali'] = $catatan;
+            }
+            \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduan);
+        }
+
+        $isSubmitInvestigasi = $request->has('hasil_investigasi')
+            || $request->has('kesimpulan_investigasi')
+            || $request->has('surat_rekomendasi');
+        if ($isSubmitInvestigasi) {
+            $savedInv = \App\Support\PengaduanInvestigasiHelper::recordRound((int) $id, $pengaduan, [
+                'eksekutor' => $updateData['eksekutor'] ?? ($pengaduan->eksekutor ?? null),
+                'eksekutor_divisi_kadiv' => $updateData['eksekutor_divisi_kadiv'] ?? ($pengaduan->eksekutor_divisi_kadiv ?? null),
+                'petugas_investigasi' => $updateData['petugas_investigasi'] ?? ($pengaduan->petugas_investigasi ?? $oleh),
+                'oleh' => $oleh,
+                'role' => $roleName,
+                'kesimpulan_investigasi' => $updateData['kesimpulan_investigasi'] ?? ($request->input('kesimpulan_investigasi') ?: $pengaduan->kesimpulan_investigasi),
+                'hasil_investigasi' => $updateData['hasil_investigasi'] ?? $request->input('hasil_investigasi'),
+                'surat_rekomendasi' => $updateData['surat_rekomendasi'] ?? $request->input('surat_rekomendasi'),
+                'investigasi_foto' => $request->has('investigasi_foto') ? $request->input('investigasi_foto') : [],
+                'investigasi_dokumen' => $request->has('investigasi_dokumen') ? $request->input('investigasi_dokumen') : [],
+                'investigasi_video' => $request->has('investigasi_video') ? $request->input('investigasi_video') : [],
+                'investigasi_voice' => $request->has('investigasi_voice') ? $request->input('investigasi_voice') : [],
+                'tanggal' => $now,
+            ]);
+
+            if (($savedInv['jenis_tahap'] ?? '') === 'peninjauan_kembali' && $statusBaru === 'menungguDirutTahap2') {
+                $statusBaru = 'menungguDirutTahap3';
+                $updateData['status'] = 'menungguDirutTahap3';
+            }
+
+            if (empty(trim((string) $catatan))) {
+                $catatan = \App\Support\PengaduanInvestigasiHelper::buildTimelineSummary(
+                    (int) ($savedInv['tahap_ke'] ?? 1),
+                    (string) ($savedInv['jenis_tahap'] ?? 'investigasi_awal'),
+                    $savedInv['kesimpulan_investigasi'] ?? null,
+                    $savedInv['petugas_investigasi'] ?? $oleh,
+                    $savedInv['hasil_investigasi'] ?? null,
+                    $savedInv['surat_rekomendasi'] ?? null,
+                    PgArrayHelper::parse($savedInv['investigasi_foto'] ?? null),
+                    PgArrayHelper::parse($savedInv['investigasi_dokumen'] ?? null),
+                    PgArrayHelper::parse($savedInv['investigasi_video'] ?? null),
+                    PgArrayHelper::parse($savedInv['investigasi_voice'] ?? null)
+                );
+            }
+            if (($savedInv['jenis_tahap'] ?? '') === 'peninjauan_kembali' && ! str_contains(strtolower($aksi), 'peninjauan')) {
+                $kesLbl = strtolower((string) ($savedInv['kesimpulan_investigasi'] ?? '')) === 'terbukti' ? 'TERBUKTI' : 'TIDAK TERBUKTI';
+                $aksi = "Hasil investigasi Peninjauan Kembali Putaran #{$savedInv['tahap_ke']} dikirim ({$kesLbl})";
+            }
+        }
+
+        if ($statusBaru === 'investigasiBerjalan') {
+            try {
+                DB::table('tasks')
+                    ->where('pengaduan_id', $id)
+                    ->where('is_active', true)
+                    ->where('status', 'Selesai')
+                    ->update(['is_active' => false, 'updated_at' => $now]);
+            } catch (\Throwable $e) {
+                // ignore if tasks table unavailable in minimal tests
             }
         }
 
@@ -2675,7 +2751,7 @@ class ApiPegawaiController extends Controller
                     "{$aksi} pada pengaduan {$nomor}.",
                     $customData
                 );
-            } elseif ($statusLower === 'menunggudiruttahap1' || $statusLower === 'menunggudiruttahap2') {
+            } elseif ($statusLower === 'menunggudiruttahap1' || $statusLower === 'menunggudiruttahap2' || $statusLower === 'menunggudiruttahap3') {
                 OneSignalService::kirimNotifikasiRole(
                     ['direktur'],
                     "Pengaduan {$nomor} Menunggu Direktur",

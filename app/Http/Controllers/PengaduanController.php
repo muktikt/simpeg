@@ -167,7 +167,7 @@ class PengaduanController extends Controller
 
             } elseif ($myRole === 'dirut') {
                 $pengaduanMasuk = $baseQuery()
-                    ->whereIn('status', ['menungguDirutTahap1', 'menungguDirutTahap2', 'menungguPilihEksekutorTindakLanjut'])
+                    ->whereIn('status', ['menungguDirutTahap1', 'menungguDirutTahap2', 'menungguDirutTahap3', 'menungguPilihEksekutorTindakLanjut'])
                     ->orderByDesc('created_at')
                     ->get()
                     ->toArray();
@@ -190,7 +190,7 @@ class PengaduanController extends Controller
                             ->orWhereNotNull('keputusan_dirut_tahap1')
                             ->orWhereNotNull('keputusan_dirut_tahap2');
                     })
-                    ->whereNotIn('status', ['menungguDirutTahap1', 'menungguDirutTahap2', 'menungguPilihEksekutorTindakLanjut'])
+                    ->whereNotIn('status', ['menungguDirutTahap1', 'menungguDirutTahap2', 'menungguDirutTahap3', 'menungguPilihEksekutorTindakLanjut'])
                     ->orderByDesc('updated_at')
                     ->limit(50)
                     ->get()
@@ -437,7 +437,10 @@ class PengaduanController extends Controller
             $pegawaiTerlapor = DB::table('pegawai')->where('name', 'ilike', '%' . trim($pengaduan->pihak_terlapor) . '%')->first();
         }
 
-        return view('pengaduan.detail', compact('pengaduan', 'riwayat', 'ctx', 'myRole', 'isOwner', 'isPrivileged', 'tasks', 'daftarPegawai', 'pegawaiTerlapor'));
+        $riwayatInvestigasi = \App\Support\PengaduanInvestigasiHelper::getHistory((int) $id, $pengaduan);
+        $sudahPeninjauanKembali = \App\Support\PengaduanInvestigasiHelper::hasPeninjauanKembali((int) $id, $pengaduan);
+
+        return view('pengaduan.detail', compact('pengaduan', 'riwayat', 'riwayatInvestigasi', 'sudahPeninjauanKembali', 'ctx', 'myRole', 'isOwner', 'isPrivileged', 'tasks', 'daftarPegawai', 'pegawaiTerlapor'));
     }
 
     /**
@@ -503,9 +506,14 @@ class PengaduanController extends Controller
             })
             ->first();
 
+        $riwayatInvestigasi = \App\Support\PengaduanInvestigasiHelper::getHistory((int) $id, $pengaduan);
+        $sudahPeninjauanKembali = \App\Support\PengaduanInvestigasiHelper::hasPeninjauanKembali((int) $id, $pengaduan);
+
         return view('pengaduan.surat', compact(
             'pengaduan',
             'riwayat',
+            'riwayatInvestigasi',
+            'sudahPeninjauanKembali',
             'tasks',
             'ctx',
             'myRole',
@@ -761,7 +769,7 @@ class PengaduanController extends Controller
             'updated_at' => $now,
         ]);
 
-        // Nonaktifkan task lama jika ada perubahan tim eksekutor
+        // Nonaktifkan task lama jika ada perubahan tim eksekutor ATAU task putaran sebelumnya sudah Selesai (misal penugasan ulang pasca Peninjauan Kembali)
         if ($selectedPegawai->isNotEmpty()) {
             DB::table('tasks')
                 ->where('pengaduan_id', $id)
@@ -770,6 +778,14 @@ class PengaduanController extends Controller
                 ->update([
                     'is_active' => false,
                     'status' => 'Dibatalkan',
+                    'updated_at' => $now,
+                ]);
+            DB::table('tasks')
+                ->where('pengaduan_id', $id)
+                ->where('is_active', true)
+                ->where('status', 'Selesai')
+                ->update([
+                    'is_active' => false,
                     'updated_at' => $now,
                 ]);
 
@@ -1036,26 +1052,41 @@ class PengaduanController extends Controller
             }
         }
 
+        $pengaduanBefore = DB::table('pengaduan_pegawai')->where('id', $id)->first();
+        $roleExec = $ctx['role'] === 'kadiv' ? 'kadiv' : 'tpdpk';
+
+        $savedRound = \App\Support\PengaduanInvestigasiHelper::recordRound(
+            (int) $id,
+            $pengaduanBefore,
+            [
+                'eksekutor' => $pengaduanBefore->eksekutor ?? $roleExec,
+                'eksekutor_divisi_kadiv' => $pengaduanBefore->eksekutor_divisi_kadiv ?? null,
+                'petugas_investigasi' => $pengaduanBefore->petugas_investigasi ?? $ctx['nama'],
+                'oleh' => $ctx['nama'],
+                'role' => $roleExec,
+                'kesimpulan_investigasi' => $request->kesimpulan_investigasi,
+                'hasil_investigasi' => $request->hasil_investigasi,
+                'surat_rekomendasi' => $request->surat_rekomendasi,
+                'investigasi_foto' => $foto,
+                'investigasi_dokumen' => $dokumen,
+                'investigasi_video' => $video,
+                'investigasi_voice' => $voice,
+                'tanggal' => $now,
+            ]
+        );
+
         $update = [
             'status' => 'menungguDirutTahap2',
             'kesimpulan_investigasi' => $request->kesimpulan_investigasi,
             'hasil_investigasi' => $request->hasil_investigasi,
             'surat_rekomendasi' => $request->surat_rekomendasi,
             'tanggal_hasil_investigasi' => $now,
+            'investigasi_dokumen' => PgArrayHelper::encode($dokumen),
+            'investigasi_foto' => PgArrayHelper::encode($foto),
+            'investigasi_video' => PgArrayHelper::encode($video),
+            'investigasi_voice' => PgArrayHelper::encode($voice),
             'updated_at' => $now,
         ];
-        if (!empty($dokumen)) {
-            $update['investigasi_dokumen'] = PgArrayHelper::encode($dokumen);
-        }
-        if (!empty($foto)) {
-            $update['investigasi_foto'] = PgArrayHelper::encode($foto);
-        }
-        if (!empty($video)) {
-            $update['investigasi_video'] = PgArrayHelper::encode($video);
-        }
-        if (!empty($voice)) {
-            $update['investigasi_voice'] = PgArrayHelper::encode($voice);
-        }
 
         DB::table('pengaduan_pegawai')->where('id', $id)->update($update);
 
@@ -1070,15 +1101,32 @@ class PengaduanController extends Controller
             ]);
 
         $kesimpulanLabel = ($request->kesimpulan_investigasi === 'terbukti') ? 'TERBUKTI' : 'TIDAK TERBUKTI';
+        $isPkRound = ($savedRound['jenis_tahap'] ?? '') === 'peninjauan_kembali';
+        $aksiLabel = $isPkRound
+            ? "Menyelesaikan investigasi ulang / Peninjauan Kembali Putaran #{$savedRound['tahap_ke']} (Kesimpulan: {$kesimpulanLabel}) & mengirim ke Direktur Utama (Approval Tahap 3)"
+            : "Menyelesaikan investigasi (Kesimpulan: {$kesimpulanLabel}) & menerbitkan Surat Rekomendasi langsung ke Direktur Utama";
+
+        $summaryKeterangan = \App\Support\PengaduanInvestigasiHelper::buildTimelineSummary(
+            (int) ($savedRound['tahap_ke'] ?? 1),
+            (string) ($savedRound['jenis_tahap'] ?? 'investigasi_awal'),
+            $request->kesimpulan_investigasi,
+            $pengaduanBefore->petugas_investigasi ?? $ctx['nama'],
+            $request->hasil_investigasi,
+            $request->surat_rekomendasi,
+            $foto,
+            $dokumen,
+            $video,
+            $voice
+        );
 
         DB::table('riwayat_status_pengaduan')->insert([
             'pengaduan_id' => $id,
             'status' => 'menungguDirutTahap2',
-            'status_lama' => 'investigasiBerjalan',
+            'status_lama' => $pengaduanBefore->status ?? 'investigasiBerjalan',
             'oleh' => $ctx['nama'],
-            'role' => $ctx['role'] === 'kadiv' ? 'kadiv' : 'tpdpk',
-            'aksi' => "Menyelesaikan investigasi (Kesimpulan: {$kesimpulanLabel}) & menerbitkan Surat Rekomendasi langsung ke Direktur Utama",
-            'keterangan' => $request->hasil_investigasi,
+            'role' => $roleExec,
+            'aksi' => $aksiLabel,
+            'keterangan' => $summaryKeterangan,
             'tanggal' => $now,
         ]);
 
@@ -1169,6 +1217,8 @@ class PengaduanController extends Controller
         }
 
         if ($keputusan === 'tinjau_ulang') {
+            \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduan);
+
             DB::table('pengaduan_pegawai')->where('id', $id)->update([
                 'status' => 'menungguPilihEksekutor',
                 'catatan_peninjauan_kembali' => $request->catatan,
@@ -1181,18 +1231,20 @@ class PengaduanController extends Controller
                 'status_lama' => 'menungguDirutTahap2',
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
-                'aksi' => 'Meminta tinjau ulang, dikembalikan ke KSPI untuk menugaskan eksekutor ulang',
+                'aksi' => 'Meminta peninjauan kembali, dikembalikan ke KSPI untuk menugaskan eksekutor ulang',
                 'keterangan' => $request->catatan,
                 'tanggal' => $now,
             ]);
 
-            $this->notifyPengaduanUpdate($id, 'Pengaduan Diminta Tinjau Ulang', "Direktur Utama meminta tinjau ulang atas pengaduan $id ke KSPI.", ['kspi']);
+            $this->notifyPengaduanUpdate($id, 'Pengaduan Diminta Peninjauan Kembali', "Direktur Utama meminta peninjauan kembali atas pengaduan $id ke KSPI.", ['kspi']);
 
             return redirect()->route('pengaduan.detail', $id)->with('success', 'Permintaan tinjau ulang dikirim ke KSPI untuk pemilihan eksekutor ulang.');
         }
 
         // Keputusan == 'terima'
         $kesimpulan = strtolower((string)($pengaduan->kesimpulan_investigasi ?? ''));
+        $isTahap3 = \App\Support\PengaduanInvestigasiHelper::hasPeninjauanKembali((int) $id, $pengaduan);
+        $prefixTahap = $isTahap3 ? 'Approval Tahap 3 (Peninjauan Kembali): ' : '';
 
         if ($kesimpulan === 'tidak_terbukti') {
             // Jika TIDAK TERBUKTI -> langsung diarsipkan dan selesai
@@ -1211,7 +1263,7 @@ class PengaduanController extends Controller
                 'status_lama' => 'menungguDirutTahap2',
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
-                'aksi' => 'Menerima hasil investigasi: TIDAK TERBUKTI (Diarsipkan & nama baik terlapor dipulihkan)',
+                'aksi' => $prefixTahap . 'Menerima hasil investigasi: TIDAK TERBUKTI (Diarsipkan & nama baik terlapor dipulihkan)',
                 'keterangan' => $request->catatan ?: 'Hasil pemeriksaan menyatakan dugaan pelanggaran tidak terbukti. Kasus ditutup dan diarsipkan.',
                 'tanggal' => $now,
             ]);
@@ -1234,7 +1286,7 @@ class PengaduanController extends Controller
                 'status_lama' => 'menungguDirutTahap2',
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
-                'aksi' => 'Menerima hasil investigasi: TERBUKTI (Diteruskan ke SDM untuk Surat Putusan Sanksi)',
+                'aksi' => $prefixTahap . 'Menerima hasil investigasi: TERBUKTI (Diteruskan ke SDM untuk Surat Putusan Sanksi)',
                 'keterangan' => $request->catatan ?: 'Diteruskan ke Bagian SDM untuk penerbitan Surat Putusan Pemberian Sanksi.',
                 'tanggal' => $now,
             ]);
@@ -1404,6 +1456,9 @@ class PengaduanController extends Controller
 
         $ctx = $this->getUserContext();
         $now = now();
+
+        $pengaduanBefore = DB::table('pengaduan_pegawai')->where('id', $id)->first();
+        \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduanBefore);
 
         DB::table('pengaduan_pegawai')->where('id', $id)->update([
             'status' => 'menungguPilihEksekutor',

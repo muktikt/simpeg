@@ -273,129 +273,146 @@
             @endif
         </div>
 
-        {{-- Card Laporan Hasil Investigasi & Bukti Multimedia (Jika sudah ada) --}}
-        @if (!empty($pengaduan->hasil_investigasi) || !empty($pengaduan->surat_rekomendasi))
-            <div class="ribbon-card" style="margin-bottom:20px; border-left:4px solid #0284c7;">
-                <div class="ribbon-head" style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                    <h2 style="font-size:16px; color:#0369a1; margin:0;">Laporan Hasil Investigasi & Rekomendasi Sanksi</h2>
-                    @if (!empty($pengaduan->kesimpulan_investigasi))
-                        @if ($pengaduan->kesimpulan_investigasi === 'terbukti')
-                            <span style="background:#dcfce7; color:#15803d; border:1.5px solid #86efac; padding:4px 12px; border-radius:20px; font-weight:800; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
-                                KESIMPULAN: TERBUKTI
-                            </span>
-                        @else
-                            <span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:4px 12px; border-radius:20px; font-weight:800; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
-                                KESIMPULAN: TIDAK TERBUKTI
-                            </span>
+        {{-- Card Riwayat Lengkap Laporan Hasil Investigasi & Bukti Multimedia (Semua Putaran) --}}
+        @php
+            $investigasiRounds = !empty($riwayatInvestigasi) ? $riwayatInvestigasi : [];
+        @endphp
+        @if (!empty($investigasiRounds) || !empty($pengaduan->hasil_investigasi) || !empty($pengaduan->surat_rekomendasi))
+            @foreach ($investigasiRounds as $roundIdx => $invRound)
+                @php
+                    $rKesimpulan = strtolower((string) ($invRound['kesimpulan_investigasi'] ?? ''));
+                    $rFoto = $invRound['investigasi_foto'] ?? [];
+                    $rVideo = $invRound['investigasi_video'] ?? [];
+                    $rVoice = $invRound['investigasi_voice'] ?? [];
+                    $rDok = $invRound['investigasi_dokumen'] ?? [];
+                    $isLatestRound = ($roundIdx === count($investigasiRounds) - 1);
+                    $borderColor = ($invRound['jenis_tahap'] ?? '') === 'peninjauan_kembali' ? '#d97706' : '#0284c7';
+                @endphp
+                <div class="ribbon-card" style="margin-bottom:20px; border-left:4px solid {{ $borderColor }};">
+                    <div class="ribbon-head" style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <div>
+                            <h2 style="font-size:16px; color:#0369a1; margin:0;">
+                                Laporan Hasil Investigasi — {{ $invRound['label_tahap'] ?? ('Putaran #' . ($roundIdx + 1)) }}
+                            </h2>
+                            @if (!empty($invRound['tanggal']))
+                                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+                                    Dikirim oleh <strong>{{ $invRound['oleh'] ?? 'Tim Investigator' }}</strong> · {{ date('d M Y, H:i', strtotime($invRound['tanggal'])) }}
+                                </div>
+                            @endif
+                        </div>
+                        @if (!empty($rKesimpulan))
+                            @if ($rKesimpulan === 'terbukti')
+                                <span style="background:#dcfce7; color:#15803d; border:1.5px solid #86efac; padding:4px 12px; border-radius:20px; font-weight:800; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
+                                    KESIMPULAN: TERBUKTI
+                                </span>
+                            @else
+                                <span style="background:#fee2e2; color:#b91c1c; border:1.5px solid #fca5a5; padding:4px 12px; border-radius:20px; font-weight:800; font-size:12px; display:inline-flex; align-items:center; gap:5px;">
+                                    KESIMPULAN: TIDAK TERBUKTI
+                                </span>
+                            @endif
                         @endif
+                    </div>
+
+                    @if (!empty($invRound['catatan_peninjauan_kembali']))
+                        <div style="font-size:12px; color:#92400e; background:#fffbeb; border:1px solid #fde68a; padding:8px 12px; border-radius:8px; margin-bottom:12px;">
+                            <strong>Arahan Peninjauan Kembali Dirut:</strong> {{ $invRound['catatan_peninjauan_kembali'] }}
+                        </div>
+                    @endif
+
+                    @if (!empty($invRound['petugas_investigasi']))
+                        <div style="font-size:12.5px; color:#475569; margin-bottom:12px; background:#f8fafc; border:1px solid #e2e8f0; padding:8px 12px; border-radius:8px;">
+                            Petugas Investigator: <strong>{{ $invRound['petugas_investigasi'] }}</strong>
+                            ({{ ($invRound['eksekutor'] ?? '') === 'kadiv' ? 'Kadiv SPI' : 'Tim Eksekutor TPDPK' }})
+                        </div>
+                    @endif
+
+                    @if (!empty($invRound['hasil_investigasi']))
+                        <div style="margin-bottom:12px;">
+                            <label style="font-size:12px; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">Hasil Temuan Fakta Investigasi:</label>
+                            <div style="background:#f0f9ff; border:1px solid #bae6fd; padding:12px; border-radius:8px; font-size:13px; color:#0c4a6e; white-space:pre-line;">{{ $invRound['hasil_investigasi'] }}</div>
+                        </div>
+                    @endif
+
+                    @if (!empty($invRound['surat_rekomendasi']))
+                        <div style="margin-bottom:14px;">
+                            <label style="font-size:12px; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">Surat / Poin Rekomendasi Sanksi Resmi:</label>
+                            <div style="background:#f0f9ff; border:1px solid #bae6fd; padding:12px; border-radius:8px; font-size:13px; color:#0c4a6e; white-space:pre-line;">{{ $invRound['surat_rekomendasi'] }}</div>
+                        </div>
+                    @endif
+
+                    @if (!empty($rFoto) || !empty($rVideo) || !empty($rVoice) || !empty($rDok))
+                        <div style="border-top:1px dashed #cbd5e1; padding-top:12px; margin-top:14px;">
+                            <label style="font-size:12.5px; font-weight:700; color:#0f172a; display:block; margin-bottom:8px;">
+                                Lampiran Berkas Bukti ({{ $invRound['label_tahap'] ?? ('Putaran #' . ($roundIdx + 1)) }}):
+                            </label>
+
+                            @if (!empty($rFoto))
+                                <div style="margin-bottom:10px;">
+                                    <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Foto Bukti Pemeriksaan:</div>
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                        @foreach ($rFoto as $idx => $f)
+                                            @php $invFName = \App\Support\PgArrayHelper::extractFileName($f, 'Foto_Investigasi_' . ($idx + 1) . '.jpg'); @endphp
+                                            <a href="{{ $f }}" data-attachment-name="{{ $invFName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:5px 10px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
+                                                <span>Foto {{ $idx + 1 }}</span>
+                                            </a>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
+
+                            @if (!empty($rVideo))
+                                <div style="margin-bottom:10px;">
+                                    <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Video Bukti Pemeriksaan:</div>
+                                    <div style="display:flex; flex-direction:column; gap:8px;">
+                                        @foreach ($rVideo as $idx => $v)
+                                            <div style="background:#0f172a; border-radius:8px; padding:6px; max-width:480px;">
+                                                <video controls style="width:100%; max-height:260px; border-radius:6px; outline:none;">
+                                                    <source src="{{ $v }}" type="video/mp4">
+                                                    Browser Anda tidak mendukung tag video.
+                                                </video>
+                                                <div style="text-align:right; margin-top:4px;">
+                                                    <a href="{{ $v }}" target="_blank" style="color:#38bdf8; font-size:11px; text-decoration:none;">Buka di tab baru ↗</a>
+                                                </div>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
+
+                            @if (!empty($rVoice))
+                                <div style="margin-bottom:10px;">
+                                    <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Rekaman Suara / Audio Bukti:</div>
+                                    <div style="display:flex; flex-direction:column; gap:6px; max-width:480px;">
+                                        @foreach ($rVoice as $idx => $vo)
+                                            <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:8px 10px;">
+                                                <div style="font-size:11px; font-weight:700; color:#0369a1; margin-bottom:4px;">Rekaman #{{ $idx + 1 }}</div>
+                                                <audio controls style="width:100%; height:32px;">
+                                                    <source src="{{ $vo }}">
+                                                    Browser Anda tidak mendukung pemutar audio.
+                                                </audio>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
+
+                            @if (!empty($rDok))
+                                <div style="margin-bottom:4px;">
+                                    <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Berkas Dokumen & BAP Resmi:</div>
+                                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                        @foreach ($rDok as $idx => $doc)
+                                            @php $invDocName = \App\Support\PgArrayHelper::extractFileName($doc, 'Dokumen_Investigasi_' . ($idx + 1) . '.pdf'); @endphp
+                                            <a href="{{ $doc }}" data-attachment-name="{{ $invDocName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:5px 12px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
+                                                Unduh BAP / {{ $invDocName }}
+                                            </a>
+                                        @endforeach
+                                    </div>
+                                </div>
+                            @endif
+                        </div>
                     @endif
                 </div>
-
-                @if (!empty($pengaduan->petugas_investigasi))
-                    <div style="font-size:12.5px; color:#475569; margin-bottom:12px; background:#f8fafc; border:1px solid #e2e8f0; padding:8px 12px; border-radius:8px;">
-                        Petugas Investigator: <strong>{{ $pengaduan->petugas_investigasi }}</strong>
-                        ({{ $pengaduan->eksekutor === 'kadiv' ? 'Kadiv SPI' : 'Tim Eksekutor TPDPK' }})
-                    </div>
-                @endif
-
-                @if (!empty($pengaduan->hasil_investigasi))
-                    <div style="margin-bottom:12px;">
-                        <label style="font-size:12px; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">Hasil Temuan Fakta Investigasi:</label>
-                        <div style="background:#f0f9ff; border:1px solid #bae6fd; padding:12px; border-radius:8px; font-size:13px; color:#0c4a6e; white-space:pre-line;">{{ $pengaduan->hasil_investigasi }}</div>
-                    </div>
-                @endif
-
-                @if (!empty($pengaduan->surat_rekomendasi))
-                    <div style="margin-bottom:14px;">
-                        <label style="font-size:12px; color:var(--text-muted); font-weight:600; display:block; margin-bottom:4px;">Surat / Poin Rekomendasi Sanksi Resmi:</label>
-                        <div style="background:#f0f9ff; border:1px solid #bae6fd; padding:12px; border-radius:8px; font-size:13px; color:#0c4a6e; white-space:pre-line;">{{ $pengaduan->surat_rekomendasi }}</div>
-                    </div>
-                @endif
-
-                {{-- Bukti-Bukti Investigasi (Foto, Video, Voice Note, Dokumen) --}}
-                @php
-                    $invFoto = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_foto ?? null);
-                    $invVideo = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_video ?? null);
-                    $invVoice = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_voice ?? null);
-                    $invDok = \App\Support\PgArrayHelper::parse($pengaduan->investigasi_dokumen ?? null);
-                @endphp
-
-                @if (!empty($invFoto) || !empty($invVideo) || !empty($invVoice) || !empty($invDok))
-                    <div style="border-top:1px dashed #cbd5e1; padding-top:12px; margin-top:14px;">
-                        <label style="font-size:12.5px; font-weight:700; color:#0f172a; display:block; margin-bottom:8px;">
-                            Lampiran Berkas Bukti Hasil Pemeriksaan:
-                        </label>
-
-                        {{-- Bukti Foto --}}
-                        @if (!empty($invFoto))
-                            <div style="margin-bottom:10px;">
-                                <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Foto Bukti Pemeriksaan:</div>
-                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                    @foreach ($invFoto as $idx => $f)
-                                        @php $invFName = \App\Support\PgArrayHelper::extractFileName($f, 'Foto_Investigasi_' . ($idx + 1) . '.jpg'); @endphp
-                                        <a href="{{ $f }}" data-attachment-name="{{ $invFName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:5px 10px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
-                                            <span>Foto {{ $idx + 1 }}</span>
-                                        </a>
-                                    @endforeach
-                                </div>
-                            </div>
-                        @endif
-
-                        {{-- Bukti Video --}}
-                        @if (!empty($invVideo))
-                            <div style="margin-bottom:10px;">
-                                <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Video Bukti Pemeriksaan:</div>
-                                <div style="display:flex; flex-direction:column; gap:8px;">
-                                    @foreach ($invVideo as $idx => $v)
-                                        <div style="background:#0f172a; border-radius:8px; padding:6px; max-width:480px;">
-                                            <video controls style="width:100%; max-height:260px; border-radius:6px; outline:none;">
-                                                <source src="{{ $v }}" type="video/mp4">
-                                                Browser Anda tidak mendukung tag video.
-                                            </video>
-                                            <div style="text-align:right; margin-top:4px;">
-                                                <a href="{{ $v }}" target="_blank" style="color:#38bdf8; font-size:11px; text-decoration:none;">Buka di tab baru ↗</a>
-                                            </div>
-                                        </div>
-                                    @endforeach
-                                </div>
-                            </div>
-                        @endif
-
-                        {{-- Bukti Rekaman Suara / Voice Note --}}
-                        @if (!empty($invVoice))
-                            <div style="margin-bottom:10px;">
-                                <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Rekaman Suara / Audio Bukti:</div>
-                                <div style="display:flex; flex-direction:column; gap:6px; max-width:480px;">
-                                    @foreach ($invVoice as $idx => $vo)
-                                        <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:8px; padding:8px 10px;">
-                                            <div style="font-size:11px; font-weight:700; color:#0369a1; margin-bottom:4px;">Rekaman #{{ $idx + 1 }}</div>
-                                            <audio controls style="width:100%; height:32px;">
-                                                <source src="{{ $vo }}">
-                                                Browser Anda tidak mendukung pemutar audio.
-                                            </audio>
-                                        </div>
-                                    @endforeach
-                                </div>
-                            </div>
-                        @endif
-
-                        {{-- Dokumen BAP --}}
-                        @if (!empty($invDok))
-                            <div style="margin-bottom:4px;">
-                                <div style="font-size:11.5px; font-weight:700; color:#0284c7; margin-bottom:4px;">Berkas Dokumen & BAP Resmi:</div>
-                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                                    @foreach ($invDok as $idx => $doc)
-                                        @php $invDocName = \App\Support\PgArrayHelper::extractFileName($doc, 'Dokumen_Investigasi_' . ($idx + 1) . '.pdf'); @endphp
-                                        <a href="{{ $doc }}" data-attachment-name="{{ $invDocName }}" onclick="return handlePengaduanAttachmentClick(event, this)" target="_blank" style="display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; padding:5px 12px; border-radius:6px; font-size:11.5px; text-decoration:none; font-weight:600;">
-                                            Unduh BAP / {{ $invDocName }}
-                                        </a>
-                                    @endforeach
-                                </div>
-                            </div>
-                        @endif
-                    </div>
-                @endif
-            </div>
+            @endforeach
         @endif
 
         {{-- Card Surat Putusan Sanksi Resmi (Jika SDM sudah menerbitkan) --}}
@@ -1393,12 +1410,14 @@
         @endif
 
         {{-- ========================================================= --}}
-        {{-- 7. PANEL AKSI DIRUT (PERSETUJUAN HASIL INVESTIGASI - TAHAP 2) --}}
+        {{-- 7. PANEL AKSI DIRUT (PERSETUJUAN HASIL INVESTIGASI - TAHAP 2 / TAHAP 3 PENINJAUAN KEMBALI) --}}
         {{-- ========================================================= --}}
-        @if ($myRole === 'dirut' && $statusName === 'menungguDirutTahap2')
+        @if ($myRole === 'dirut' && in_array($statusName, ['menungguDirutTahap2', 'menungguDirutTahap3']))
             <div class="ribbon-card" style="margin-bottom:20px; border:2px solid #0284c7;">
                 <div class="ribbon-head" style="margin-bottom:12px;">
-                    <h2 style="font-size:15px; color:#0369a1;">Keputusan Direktur Utama (Persetujuan Rekomendasi)</h2>
+                    <h2 style="font-size:15px; color:#0369a1;">
+                        {{ !empty($sudahPeninjauanKembali) ? 'Keputusan Direktur Utama — Approval Tahap 3 (Hasil Peninjauan Kembali)' : 'Keputusan Direktur Utama (Persetujuan Rekomendasi — Tahap 2)' }}
+                    </h2>
                 </div>
                 
                 <!-- Status Kesimpulan Investigasi -->
