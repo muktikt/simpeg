@@ -59,11 +59,26 @@ Route::prefix('v1')->group(function () {
 
         // Dokumen Resmi Kepegawaian (SK & Diklat dari SDM)
         Route::get('/dokumen', [ApiPegawaiController::class, 'dokumenResmi']);
+        Route::post('/dokumen', [ApiPegawaiController::class, 'storeDokumen']);
+        Route::delete('/dokumen/{id}', [ApiPegawaiController::class, 'deleteDokumen'])->whereNumber('id');
         Route::get('/dokumen/{id}/download', [ApiPegawaiController::class, 'downloadDokumen']);
 
         // Pengumuman Perusahaan
         Route::get('/pengumuman', [ApiPegawaiController::class, 'pengumuman']);
+        Route::post('/pengumuman', [ApiPegawaiController::class, 'storePengumuman']);
+        Route::put('/pengumuman/{id}', [ApiPegawaiController::class, 'updatePengumuman'])->whereNumber('id');
+        Route::patch('/pengumuman/{id}/status', [ApiPegawaiController::class, 'togglePengumumanStatus'])->whereNumber('id');
+        Route::delete('/pengumuman/{id}', [ApiPegawaiController::class, 'deletePengumuman'])->whereNumber('id');
         Route::post('/pengumuman/{id}/baca', [ApiPegawaiController::class, 'markPengumumanRead']);
+
+        // Agenda Kantor
+        Route::get('/agenda', [ApiPegawaiController::class, 'getAgenda']);
+        Route::post('/agenda', [ApiPegawaiController::class, 'storeAgenda']);
+        Route::delete('/agenda/{id}', [ApiPegawaiController::class, 'deleteAgenda'])->whereNumber('id');
+
+        // Tugas Saya (Task Eksekutor Pengaduan)
+        Route::get('/tasks', [ApiPegawaiController::class, 'getTasks']);
+        Route::post('/tasks/{id}/status', [ApiPegawaiController::class, 'updateTaskStatusApi'])->whereNumber('id');
 
         // Pusat Notifikasi In-App Mobile (PostgreSQL `notifikasi`)
         Route::get('/notifikasi', [ApiPegawaiController::class, 'getNotifikasi']);

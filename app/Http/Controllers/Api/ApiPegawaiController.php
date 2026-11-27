@@ -105,9 +105,18 @@ class ApiPegawaiController extends Controller
         ]);
 
         $nik = (string) trim($request->nik);
+        $lockKey = 'login_fail_' . sha1($nik . '|' . $request->ip());
+        if ((int) Cache::get($lockKey, 0) >= 5) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Terlalu banyak percobaan login gagal. Silakan coba lagi dalam 5 menit.',
+            ], 429);
+        }
+
         $pegawai = DB::table('pegawai')->where('nik', $nik)->first();
 
         if (! $pegawai) {
+            Cache::put($lockKey, (int) Cache::get($lockKey, 0) + 1, now()->addMinutes(5));
             return response()->json([
                 'success' => false,
                 'message' => 'NIK tidak terdaftar dalam database.',
@@ -134,11 +143,14 @@ class ApiPegawaiController extends Controller
         }
 
         if (! $passwordValid) {
+            Cache::put($lockKey, (int) Cache::get($lockKey, 0) + 1, now()->addMinutes(5));
             return response()->json([
                 'success' => false,
                 'message' => 'Kata sandi salah atau akun belum dikonfigurasi password.',
             ], 401);
         }
+
+        Cache::forget($lockKey);
 
         // Tentukan Role & Userlevel berdasarkan role/jabatan di database
         $roleKode = 'PEGAWAI';
@@ -257,37 +269,38 @@ class ApiPegawaiController extends Controller
         $request->validate([
             'old_password' => 'nullable|string',
             'password_lama' => 'nullable|string',
-            'new_password' => 'nullable|string|min:4',
-            'password_baru' => 'nullable|string|min:4',
+            'new_password' => 'nullable|string|min:6',
+            'password_baru' => 'nullable|string|min:6',
         ]);
 
-        $oldPassword = $request->input('old_password') ?: $request->input('password_lama');
-        $newPassword = $request->input('new_password') ?: $request->input('password_baru');
+        $oldPassword = (string) ($request->input('old_password') ?? $request->input('password_lama') ?? '');
+        $newPassword = (string) ($request->input('new_password') ?? $request->input('password_baru') ?? '');
 
-        if (empty($newPassword)) {
+        if ($oldPassword === '') {
             return response()->json([
                 'success' => false,
-                'message' => 'Password baru wajib diisi.',
+                'message' => 'Password lama wajib diisi.',
+            ], 422);
+        }
+
+        if ($newPassword === '' || strlen($newPassword) < 6) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Password baru minimal 6 karakter.',
+            ], 422);
+        }
+
+        if ($oldPassword === $newPassword) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Password baru tidak boleh sama dengan password lama.',
             ], 422);
         }
 
         $pegawai = $authUser;
 
-        // Verifikasi password lama jika disertakan
-        if (! empty($oldPassword)) {
-            $passwordValid = false;
-            if (! empty($pegawai->password)) {
-                if (password_verify($oldPassword, $pegawai->password)) {
-                    $passwordValid = true;
-                }
-            }
-            if (! $passwordValid && ($oldPassword === (string) $pegawai->nik || $oldPassword === 'password')) {
-                $passwordValid = true;
-            }
-
-            if (! $passwordValid) {
-                return response()->json(['success' => false, 'message' => 'Password lama salah.'], 400);
-            }
+        if (empty($pegawai->password) || ! password_verify($oldPassword, $pegawai->password)) {
+            return response()->json(['success' => false, 'message' => 'Password lama salah.'], 400);
         }
 
         // Update password baru langsung di tabel pegawai lokal
@@ -309,6 +322,10 @@ class ApiPegawaiController extends Controller
             );
         } catch (\Throwable $e) {
             Log::warning('ApiPegawaiController gantiPassword error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal menyimpan perubahan password.',
+            ], 500);
         }
 
         return response()->json([
@@ -346,10 +363,22 @@ class ApiPegawaiController extends Controller
             $filtered = $allPegawai;
         }
 
+        $authUser = $request->attributes->get('auth_user');
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $isPrivileged = $authUser && (in_array($userLevel, ['1', '2', '7'], true) || in_array($dbRole, ['sdm', 'admin', 'keuangan', 'direktur', 'kspi', 'kadiv', 'tpdpk'], true));
+
         $total = $filtered->count();
         $lastPage = max((int) ceil($total / $perPage), 1);
         $offset = ($page - 1) * $perPage;
-        $items = $filtered->slice($offset, $perPage)->values();
+        $items = $filtered->slice($offset, $perPage)->values()->map(function ($p) use ($isPrivileged) {
+            if ($isPrivileged) {
+                return $p;
+            }
+            $row = clone $p;
+            unset($row->role, $row->branch_id);
+            return $row;
+        });
 
         return response()->json([
             'success' => true,
@@ -981,6 +1010,17 @@ class ApiPegawaiController extends Controller
         $pegawai = $authUser;
 
         $now = now();
+        $alreadyCheckedIn = DB::table('absensi_harian')
+            ->where('pegawai_id', $pegawai->id)
+            ->where('tanggal', $now->toDateString())
+            ->exists();
+        if ($alreadyCheckedIn) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Anda sudah melakukan absensi masuk hari ini.',
+            ], 409);
+        }
+
         $status = $now->hour >= 8 ? 'telat' : 'hadir';
         $inserted = DB::table('absensi_harian')->insertGetId([
             'pegawai_id' => $pegawai->id,
@@ -1091,12 +1131,34 @@ class ApiPegawaiController extends Controller
      */
     public function getSkSanksi(Request $request)
     {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $isPrivileged = in_array($userLevel, ['1', '2', '7'], true)
+            || in_array($dbRole, ['sdm', 'admin', 'direktur', 'kspi', 'kadiv', 'kadivkategori', 'tpdpk'], true);
+
+        $requestedNik = $request->query('nik');
+        if (! $isPrivileged && ! empty($requestedNik) && (string) $requestedNik !== (string) $authUser->nik) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Anda tidak memiliki wewenang melihat SK Sanksi pegawai lain.',
+            ], 403);
+        }
+
         $query = DB::table('sk_sanksi')->orderByDesc('created_at');
         if ($request->has('pengaduan_id')) {
             $query->where('pengaduan_id', $request->query('pengaduan_id'));
         }
-        if ($request->has('nik')) {
-            $query->where('nik', $request->query('nik'));
+        if ($isPrivileged) {
+            if (! empty($requestedNik)) {
+                $query->where('nik', $requestedNik);
+            }
+        } else {
+            $query->where('nik', (string) $authUser->nik);
         }
         $rows = $query->get()->map(function ($r) {
             $arr = (array) $r;
@@ -1110,7 +1172,16 @@ class ApiPegawaiController extends Controller
         if ($rows->isEmpty() && $request->has('pengaduan_id')) {
             $pId = $request->query('pengaduan_id');
             $pRow = DB::table('pengaduan_pegawai')->where('id', $pId)->first();
-            if ($pRow && (!empty($pRow->nomor_surat_putusan) || (!empty($pRow->catatan_sdm) && str_contains($pRow->catatan_sdm, 'SK ')))) {
+            $canViewFallback = $pRow && ($isPrivileged
+                || (string) ($pRow->nik_pelaku ?? '') === (string) $authUser->nik
+                || (string) ($pRow->nik ?? '') === (string) $authUser->nik);
+            if (! $canViewFallback && $pRow && ! $isPrivileged) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Akses ditolak: SK Sanksi pengaduan ini bukan milik Anda.',
+                ], 403);
+            }
+            if ($canViewFallback && (!empty($pRow->nomor_surat_putusan) || (!empty($pRow->catatan_sdm) && str_contains($pRow->catatan_sdm, 'SK ')))) {
                 $nomorSk = $pRow->nomor_surat_putusan;
                 $jenisSanksi = $pRow->jenis_sanksi ?: 'Sanksi Disiplin';
                 if (empty($nomorSk) && !empty($pRow->catatan_sdm)) {
@@ -1159,20 +1230,56 @@ class ApiPegawaiController extends Controller
 
     public function storeSkSanksi(Request $request)
     {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $canIssueSk = ($userLevel === '1') || in_array($dbRole, ['sdm', 'admin', 'direktur', 'kspi'], true);
+        if (! $canIssueSk) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Anda tidak memiliki wewenang menerbitkan SK Sanksi.',
+            ], 403);
+        }
+
+        $request->validate([
+            'nik' => 'nullable|string|max:50',
+            'nama_pegawai' => 'nullable|string|max:150',
+            'jenis_sanksi' => 'nullable|string|max:150',
+            'tingkat' => 'nullable|string|max:50',
+            'nominal_penurunan_gaji' => 'nullable|integer|min:0',
+            'tanggal_berlaku' => 'nullable|date',
+        ]);
+
         $now = now();
         $dokumen = $request->input('dokumen');
         if (is_array($dokumen)) {
             $dokumen = json_encode($dokumen);
+        } elseif (empty($dokumen)) {
+            $dokumen = json_encode([]);
         }
 
-        $pengaduanId = $request->input('pengaduan_id');
-        $nomorSk = $request->input('nomor_sk') ?: ('SK-' . date('Ym') . '-' . rand(100, 999));
+        $nik = trim((string) ($request->input('nik') ?: '-'));
+        $pegawaiId = $request->input('pegawai_id');
+        if (! is_string($pegawaiId) || ! preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', trim($pegawaiId))) {
+            $pegawaiId = null;
+            if ($nik !== '' && $nik !== '-') {
+                $pegawaiId = DB::table('pegawai')->where('nik', $nik)->value('id');
+            }
+        } else {
+            $pegawaiId = trim($pegawaiId);
+        }
 
-        $id = DB::table('sk_sanksi')->insertGetId([
-            'nomor_sk' => $nomorSk,
+        $pengaduanId = $request->filled('pengaduan_id') ? (int) $request->input('pengaduan_id') : null;
+        $nomorSk = $request->input('nomor_sk') ?: ('SK-' . date('Ym') . '-' . strtoupper(bin2hex(random_bytes(2))));
+
+        $payload = [
             'pengaduan_id' => $pengaduanId,
-            'pegawai_id' => $request->input('pegawai_id'),
-            'nik' => $request->input('nik') ?: '-',
+            'pegawai_id' => $pegawaiId,
+            'nik' => $nik,
             'nama_pegawai' => $request->input('nama_pegawai') ?: '-',
             'jenis_sanksi' => $request->input('jenis_sanksi') ?: 'Sanksi Disiplin',
             'tingkat' => $request->input('tingkat') ?: 'Sedang',
@@ -1186,9 +1293,21 @@ class ApiPegawaiController extends Controller
             'validasi_lisan_dirut' => (bool) ($request->input('validasi_lisan_dirut') ?? false),
             'disetujui_oleh' => $request->input('disetujui_oleh') ?: 'Direktur Utama',
             'dokumen' => $dokumen,
-            'diterbitkan_oleh' => $request->input('diterbitkan_oleh') ?: 'Bagian SDM',
-            'created_at' => $now,
-        ]);
+            'diterbitkan_oleh' => $request->input('diterbitkan_oleh') ?: ($authUser->name ?? 'Bagian SDM'),
+        ];
+
+        $existingSk = $pengaduanId ? DB::table('sk_sanksi')->where('pengaduan_id', $pengaduanId)->first() : null;
+        if ($existingSk) {
+            DB::table('sk_sanksi')->where('id', $existingSk->id)->update(array_merge([
+                'nomor_sk' => $nomorSk,
+            ], $payload));
+            $id = $existingSk->id;
+        } else {
+            $id = DB::table('sk_sanksi')->insertGetId(array_merge([
+                'nomor_sk' => $nomorSk,
+                'created_at' => $now,
+            ], $payload));
+        }
 
         return response()->json([
             'success' => true,
@@ -1779,29 +1898,75 @@ class ApiPegawaiController extends Controller
         }
 
         $tglMulai = Carbon::parse($payload['tanggal_mulai']);
-        $nextNum = DB::table('pengajuan_cuti')->count() + 1;
-        $noSurat = '850/' . sprintf('%03d', $nextNum) . '/SDM/' . $this->getBulanRomawi($tglMulai->month) . '/' . $tglMulai->year;
+        $tglSelesai = Carbon::parse($payload['tanggal_selesai']);
+        $requestedDays = $tglMulai->diffInDays($tglSelesai) + 1;
+        $jenisNormalized = strtolower(trim((string) $payload['jenis']));
+
+        if (str_contains($jenisNormalized, 'tahunan') && $requestedDays > 12) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan Cuti Tahunan melebihi batas kuota tahunan (maksimal 12 hari).',
+            ], 422);
+        }
 
         $autoApprove = $isApprover && $request->boolean('auto_approve');
         $status = $autoApprove ? 'DISETUJUI' : 'PENDING';
         $diputuskanOleh = $autoApprove ? trim((string) ($authUser->name ?? $authUser->nama ?? 'Bagian SDM')) : null;
-
         $now = now();
-        $id = DB::table('pengajuan_cuti')->insertGetId([
-            'pegawai_id' => $pegawai->id,
-            'nama_pegawai' => $pegawai->name,
-            'jenis' => trim((string) $payload['jenis']),
-            'no_surat' => $noSurat,
-            'tanggal_mulai' => $payload['tanggal_mulai'],
-            'tanggal_selesai' => $payload['tanggal_selesai'],
-            'alasan' => trim((string) $payload['alasan']),
-            'alamat_cuti' => trim((string) ($payload['alamat_cuti'] ?? '')) ?: ($pegawai->alamat ?? null),
-            'no_telp' => trim((string) ($payload['no_telp'] ?? '')) ?: ($pegawai->no_telp ?? null),
-            'status' => $status,
-            'diputuskan_oleh' => $diputuskanOleh,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
+
+        $txResult = DB::transaction(function () use ($pegawai, $payload, $tglMulai, $requestedDays, $jenisNormalized, $status, $diputuskanOleh, $now) {
+            if (str_contains($jenisNormalized, 'tahunan')) {
+                $tahun = $tglMulai->year;
+                $existingCuti = DB::table('pengajuan_cuti')
+                    ->where('pegawai_id', $pegawai->id)
+                    ->whereIn('status', ['PENDING', 'DISETUJUI'])
+                    ->whereRaw('LOWER(jenis) LIKE ?', ['%tahunan%'])
+                    ->get(['tanggal_mulai', 'tanggal_selesai']);
+                $usedDays = 0;
+                foreach ($existingCuti as $row) {
+                    try {
+                        $s = Carbon::parse($row->tanggal_mulai);
+                        $e = Carbon::parse($row->tanggal_selesai);
+                        if ($s->year === $tahun || $e->year === $tahun) {
+                            $usedDays += $s->diffInDays($e) + 1;
+                        }
+                    } catch (\Throwable $ex) {}
+                }
+                if (($usedDays + $requestedDays) > 12) {
+                    return ['error' => "Kuota Cuti Tahunan tahun {$tahun} tidak mencukupi (terpakai {$usedDays} dari 12 hari)."];
+                }
+            }
+
+            $nextNum = DB::table('pengajuan_cuti')->count() + 1;
+            $noSurat = '850/' . sprintf('%03d', $nextNum) . '/SDM/' . $this->getBulanRomawi($tglMulai->month) . '/' . $tglMulai->year;
+
+            $id = DB::table('pengajuan_cuti')->insertGetId([
+                'pegawai_id' => $pegawai->id,
+                'nama_pegawai' => $pegawai->name,
+                'jenis' => trim((string) $payload['jenis']),
+                'no_surat' => $noSurat,
+                'tanggal_mulai' => $payload['tanggal_mulai'],
+                'tanggal_selesai' => $payload['tanggal_selesai'],
+                'alasan' => trim((string) $payload['alasan']),
+                'alamat_cuti' => trim((string) ($payload['alamat_cuti'] ?? '')) ?: ($pegawai->alamat ?? null),
+                'no_telp' => trim((string) ($payload['no_telp'] ?? '')) ?: ($pegawai->no_telp ?? null),
+                'status' => $status,
+                'diputuskan_oleh' => $diputuskanOleh,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            return ['id' => $id];
+        });
+
+        if (! empty($txResult['error'])) {
+            return response()->json([
+                'success' => false,
+                'message' => $txResult['error'],
+            ], 422);
+        }
+
+        $id = $txResult['id'];
 
         AuditLogController::record(
             'CREATE',
@@ -2164,6 +2329,11 @@ class ApiPegawaiController extends Controller
             if ($rowId !== null && ! isset($arr['riwayat_investigasi'])) {
                 $arr['riwayat_investigasi'] = $investigasiByPengaduan[$rowId] ?? [];
             }
+            if (! empty($arr['anonim'])) {
+                $arr['nama_pegawai'] = 'Anonim';
+                $arr['nik'] = 'Anonim';
+                $arr['pelapor_id'] = null;
+            }
             return $arr;
         })->all();
     }
@@ -2374,7 +2544,7 @@ class ApiPegawaiController extends Controller
         }
 
         $now = now();
-        $nomorPengaduan = 'PGD-' . date('Ymd') . '-' . rand(1000, 9999);
+        $nomorPengaduan = 'PGD-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
         $kategori = $request->input('kategori') ?: 'Pelanggaran Administrasi';
         $status = 'menungguKadiv';
         $pihakTerlapor = trim((string) ($request->input('pihak_terlapor') ?? ''));
@@ -2394,42 +2564,61 @@ class ApiPegawaiController extends Controller
             ], 422);
         }
 
-        $id = DB::table('pengaduan_pegawai')->insertGetId([
-            'nomor_pengaduan' => $nomorPengaduan,
-            'pelapor_id' => $pegawai->id,
-            'kategori' => $kategori,
-            'judul' => $request->subjek,
-            'deskripsi' => $request->pesan,
-            'tanggal_pengaduan' => $now,
-            'nama_pegawai' => $pegawai->name,
-            'nik' => $pegawai->nik,
-            'cabang' => $pegawai->unit_kerja ?? 'Kantor Pusat',
-            'golongan' => $pegawai->golongan ?? '',
-            'pihak_terlapor' => !empty($pihakTerlapor) ? $pihakTerlapor : null,
-            'nik_pelaku' => !empty($nikPelaku) ? $nikPelaku : null,
-            'jabatan_pelaku' => !empty($jabatanPelaku) ? $jabatanPelaku : null,
-            'anonim' => $anonim,
-            'foto_bukti' => $this->toPgArray($fotoBukti),
-            'dokumen_pendukung' => $this->toPgArray($dokumenPendukung),
-            'video_bukti' => $this->toPgArray($videoBukti),
-            'voice_note' => $this->toPgArray($voiceNote),
-            'status' => $status,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
+        $id = DB::transaction(function () use (
+            $nomorPengaduan,
+            $pegawai,
+            $kategori,
+            $request,
+            $now,
+            $pihakTerlapor,
+            $nikPelaku,
+            $jabatanPelaku,
+            $anonim,
+            $fotoBukti,
+            $dokumenPendukung,
+            $videoBukti,
+            $voiceNote,
+            $status
+        ) {
+            $newId = DB::table('pengaduan_pegawai')->insertGetId([
+                'nomor_pengaduan' => $nomorPengaduan,
+                'pelapor_id' => $pegawai->id,
+                'kategori' => $kategori,
+                'judul' => $request->subjek,
+                'deskripsi' => $request->pesan,
+                'tanggal_pengaduan' => $now,
+                'nama_pegawai' => $pegawai->name,
+                'nik' => $pegawai->nik,
+                'cabang' => $pegawai->unit_kerja ?? 'Kantor Pusat',
+                'golongan' => $pegawai->golongan ?? '',
+                'pihak_terlapor' => !empty($pihakTerlapor) ? $pihakTerlapor : null,
+                'nik_pelaku' => !empty($nikPelaku) ? $nikPelaku : null,
+                'jabatan_pelaku' => !empty($jabatanPelaku) ? $jabatanPelaku : null,
+                'anonim' => $anonim,
+                'foto_bukti' => $this->toPgArray($fotoBukti),
+                'dokumen_pendukung' => $this->toPgArray($dokumenPendukung),
+                'video_bukti' => $this->toPgArray($videoBukti),
+                'voice_note' => $this->toPgArray($voiceNote),
+                'status' => $status,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
 
-        // Catat di Riwayat Status Pengaduan (Audit trail)
-        DB::table('riwayat_status_pengaduan')->insert([
-            'pengaduan_id' => $id,
-            'status' => $status,
-            'status_lama' => null,
-            'oleh' => $anonim ? 'Anonim' : ($pegawai->name ?? $pegawai->nama),
-            'role' => 'pegawai',
-            'aksi' => 'Pengaduan dibuat',
-            'keterangan' => !empty($pihakTerlapor) ? ('Pelaku diadukan: ' . $pihakTerlapor . (!empty($nikPelaku) ? ' · NIK ' . $nikPelaku : '')) : 'Pengaduan berhasil diajukan oleh pelapor',
-            'tanggal' => $now,
-            'created_at' => $now,
-        ]);
+            // Catat di Riwayat Status Pengaduan (Audit trail)
+            DB::table('riwayat_status_pengaduan')->insert([
+                'pengaduan_id' => $newId,
+                'status' => $status,
+                'status_lama' => null,
+                'oleh' => $anonim ? 'Anonim' : ($pegawai->name ?? $pegawai->nama),
+                'role' => 'pegawai',
+                'aksi' => 'Pengaduan dibuat',
+                'keterangan' => !empty($pihakTerlapor) ? ('Pelaku diadukan: ' . $pihakTerlapor . (!empty($nikPelaku) ? ' · NIK ' . $nikPelaku : '')) : 'Pengaduan berhasil diajukan oleh pelapor',
+                'tanggal' => $now,
+                'created_at' => $now,
+            ]);
+
+            return $newId;
+        });
 
         AuditLogController::record(
             'CREATE',
@@ -2454,6 +2643,61 @@ class ApiPegawaiController extends Controller
     }
 
     /**
+     * Otorisasi pembaruan status pengaduan berdasarkan role / penugasan eksekutor.
+     */
+    protected function authorizePengaduanStatusUpdate(object $authUser, object $pengaduan, Request $request)
+    {
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $isManager = in_array($userLevel, ['1', '7'], true)
+            || in_array($dbRole, ['sdm', 'admin', 'direktur', 'kspi', 'kadiv', 'kadivkategori', 'tpdpk'], true);
+
+        if (! $isManager) {
+            $isAssignedExecutor = ! empty($pengaduan->executor_id)
+                && (string) $pengaduan->executor_id === (string) $authUser->id;
+            $managerOnlyFields = [
+                'keputusan_kadiv', 'keputusan_dirut_tahap1', 'keputusan_dirut_tahap2',
+                'alasan_penolakan_direktur', 'eksekutor', 'eksekutor_divisi_kadiv',
+                'eksekutor_tindak_lanjut', 'eksekutor_tindak_lanjut_divisi_kadiv',
+                'nomor_surat_putusan', 'file_surat_putusan', 'jenis_sanksi',
+                'catatan_sdm', 'arsip_pada_tahap', 'alasan_arsip',
+            ];
+            $touchesManagerField = false;
+            foreach ($managerOnlyFields as $field) {
+                if ($request->has($field)) {
+                    $touchesManagerField = true;
+                    break;
+                }
+            }
+
+            if (! $isAssignedExecutor || $touchesManagerField) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Akses ditolak: Anda tidak memiliki wewenang memperbarui status pengaduan.',
+                ], 403);
+            }
+        }
+
+        if (($request->has('keputusan_dirut_tahap1') || $request->has('keputusan_dirut_tahap2'))
+            && ! in_array($dbRole, ['direktur', 'admin'], true) && $userLevel !== '7') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Hanya Direktur yang berwenang mengambil keputusan tahap ini.',
+            ], 403);
+        }
+
+        if (($request->has('nomor_surat_putusan') || $request->has('jenis_sanksi') || $request->has('file_surat_putusan'))
+            && ! in_array($dbRole, ['sdm', 'admin', 'direktur'], true) && $userLevel !== '1') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Hanya SDM atau pimpinan berwenang menerbitkan surat putusan sanksi.',
+            ], 403);
+        }
+
+        return null;
+    }
+
+    /**
      * Update Status Pengaduan dari Mobile (Kadiv Aksi, Alihkan Kategori, dll)
      */
     public function updateStatusPengaduan(Request $request, $id)
@@ -2468,8 +2712,37 @@ class ApiPegawaiController extends Controller
             return response()->json(['success' => false, 'message' => 'Pengaduan tidak ditemukan.'], 404);
         }
 
-        if (is_array($request->input('extra'))) {
-            $request->merge($request->input('extra'));
+        $allowedExtra = [
+            'executor_id', 'kategori_divisi',
+            'keputusan_dirut_tahap1', 'catatan_dirut_tahap1',
+            'keputusan_dirut_tahap2', 'catatan_dirut_tahap2',
+            'alasan_penolakan_direktur', 'catatan_peninjauan_kembali', 'tindak_lanjut_diminta',
+            'eksekutor', 'petugas_investigasi', 'hasil_investigasi',
+            'kesimpulan_investigasi', 'catatan_review_kspi',
+            'catatan_review_hasil_kspi', 'eksekutor_tindak_lanjut',
+            'eksekutor_divisi_kadiv', 'eksekutor_tindak_lanjut_divisi_kadiv',
+            'arsip_pada_tahap', 'alasan_arsip', 'catatan_tindak_lanjut_selesai',
+            'catatan_sdm', 'nomor_surat_putusan', 'jenis_sanksi', 'file_surat_putusan',
+            'tanggal_surat_putusan',
+            'surat_rekomendasi', 'tanggal_hasil_investigasi',
+            'foto_bukti', 'dokumen_pendukung', 'video_bukti', 'voice_note',
+            'investigasi_foto', 'investigasi_video', 'investigasi_voice', 'investigasi_dokumen',
+            'hasil_foto', 'hasil_dokumen', 'hasil_voice', 'hasil_video',
+        ];
+
+        $extraInput = $request->input('extra');
+        if (is_array($extraInput)) {
+            $filteredExtra = array_intersect_key($extraInput, array_flip(array_merge(
+                $allowedExtra,
+                ['keputusan_kadiv', 'catatan_kadiv', 'kategori']
+            )));
+            if (! empty($filteredExtra)) {
+                $request->merge($filteredExtra);
+            }
+        }
+
+        if ($authErr = $this->authorizePengaduanStatusUpdate($authUser, $pengaduan, $request)) {
+            return $authErr;
         }
 
         $now = now();
@@ -2506,24 +2779,6 @@ class ApiPegawaiController extends Controller
             }
         }
 
-        $allowedExtra = [
-            'executor_id', 'kategori_divisi',
-            'keputusan_dirut_tahap1', 'catatan_dirut_tahap1',
-            'keputusan_dirut_tahap2', 'catatan_dirut_tahap2',
-            'alasan_penolakan_direktur', 'catatan_peninjauan_kembali', 'tindak_lanjut_diminta',
-            'eksekutor', 'petugas_investigasi', 'hasil_investigasi',
-            'kesimpulan_investigasi', 'catatan_review_kspi',
-            'catatan_review_hasil_kspi', 'eksekutor_tindak_lanjut',
-            'eksekutor_divisi_kadiv', 'eksekutor_tindak_lanjut_divisi_kadiv',
-            'arsip_pada_tahap', 'alasan_arsip', 'catatan_tindak_lanjut_selesai',
-            'catatan_sdm', 'nomor_surat_putusan', 'jenis_sanksi', 'file_surat_putusan',
-            'tanggal_surat_putusan',
-            'surat_rekomendasi', 'tanggal_hasil_investigasi',
-            'foto_bukti', 'dokumen_pendukung', 'video_bukti', 'voice_note',
-            'investigasi_foto', 'investigasi_video', 'investigasi_voice', 'investigasi_dokumen',
-            'hasil_foto', 'hasil_dokumen', 'hasil_voice', 'hasil_video',
-        ];
-
         $arrayCols = [
             'foto_bukti', 'dokumen_pendukung', 'video_bukti', 'voice_note',
             'investigasi_foto', 'investigasi_video', 'investigasi_voice', 'investigasi_dokumen',
@@ -2551,127 +2806,196 @@ class ApiPegawaiController extends Controller
             }
         }
 
-        $isPeninjauanKembaliRequest = ($statusLama === 'menungguDirutTahap2' && in_array($statusBaru, ['menungguPilihEksekutor', 'peninjauanKembali'], true))
-            || $request->filled('catatan_peninjauan_kembali');
-        if ($isPeninjauanKembaliRequest) {
-            if (empty($updateData['catatan_peninjauan_kembali']) && ! empty($catatan)) {
-                $updateData['catatan_peninjauan_kembali'] = $catatan;
-            }
-            \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduan);
-        }
+        \App\Support\PengaduanInvestigasiHelper::ensureTable();
 
-        $isSubmitInvestigasi = $request->has('hasil_investigasi')
-            || $request->has('kesimpulan_investigasi')
-            || $request->has('surat_rekomendasi');
-        if ($isSubmitInvestigasi) {
-            $savedInv = \App\Support\PengaduanInvestigasiHelper::recordRound((int) $id, $pengaduan, [
-                'eksekutor' => $updateData['eksekutor'] ?? ($pengaduan->eksekutor ?? null),
-                'eksekutor_divisi_kadiv' => $updateData['eksekutor_divisi_kadiv'] ?? ($pengaduan->eksekutor_divisi_kadiv ?? null),
-                'petugas_investigasi' => $updateData['petugas_investigasi'] ?? ($pengaduan->petugas_investigasi ?? $oleh),
-                'oleh' => $oleh,
-                'role' => $roleName,
-                'kesimpulan_investigasi' => $updateData['kesimpulan_investigasi'] ?? ($request->input('kesimpulan_investigasi') ?: $pengaduan->kesimpulan_investigasi),
-                'hasil_investigasi' => $updateData['hasil_investigasi'] ?? $request->input('hasil_investigasi'),
-                'surat_rekomendasi' => $updateData['surat_rekomendasi'] ?? $request->input('surat_rekomendasi'),
-                'investigasi_foto' => $request->has('investigasi_foto') ? $request->input('investigasi_foto') : [],
-                'investigasi_dokumen' => $request->has('investigasi_dokumen') ? $request->input('investigasi_dokumen') : [],
-                'investigasi_video' => $request->has('investigasi_video') ? $request->input('investigasi_video') : [],
-                'investigasi_voice' => $request->has('investigasi_voice') ? $request->input('investigasi_voice') : [],
-                'tanggal' => $now,
-            ]);
+        if ($statusBaru === 'menungguDirutTahap2') {
+            $hasPkHistory = false;
+            try {
+                $hasPkHistory = DB::table('riwayat_investigasi_pengaduan')
+                    ->where('pengaduan_id', (int) $id)
+                    ->where('jenis_tahap', 'peninjauan_kembali')
+                    ->exists();
+            } catch (\Throwable $e) {}
 
-            if (($savedInv['jenis_tahap'] ?? '') === 'peninjauan_kembali' && $statusBaru === 'menungguDirutTahap2') {
+            $isPkCycle = $hasPkHistory
+                || ! empty($pengaduan->catatan_peninjauan_kembali)
+                || str_contains(strtolower((string) ($pengaduan->keputusan_dirut_tahap2 ?? '')), 'peninjauan')
+                || str_contains(strtolower((string) ($pengaduan->keputusan_dirut_tahap2 ?? '')), 'tolak')
+                || $statusLama === 'peninjauanKembali';
+            if ($isPkCycle) {
                 $statusBaru = 'menungguDirutTahap3';
                 $updateData['status'] = 'menungguDirutTahap3';
             }
-
-            if (empty(trim((string) $catatan))) {
-                $catatan = \App\Support\PengaduanInvestigasiHelper::buildTimelineSummary(
-                    (int) ($savedInv['tahap_ke'] ?? 1),
-                    (string) ($savedInv['jenis_tahap'] ?? 'investigasi_awal'),
-                    $savedInv['kesimpulan_investigasi'] ?? null,
-                    $savedInv['petugas_investigasi'] ?? $oleh,
-                    $savedInv['hasil_investigasi'] ?? null,
-                    $savedInv['surat_rekomendasi'] ?? null,
-                    PgArrayHelper::parse($savedInv['investigasi_foto'] ?? null),
-                    PgArrayHelper::parse($savedInv['investigasi_dokumen'] ?? null),
-                    PgArrayHelper::parse($savedInv['investigasi_video'] ?? null),
-                    PgArrayHelper::parse($savedInv['investigasi_voice'] ?? null)
-                );
-            }
-            if (($savedInv['jenis_tahap'] ?? '') === 'peninjauan_kembali' && ! str_contains(strtolower($aksi), 'peninjauan')) {
-                $kesLbl = strtolower((string) ($savedInv['kesimpulan_investigasi'] ?? '')) === 'terbukti' ? 'TERBUKTI' : 'TIDAK TERBUKTI';
-                $aksi = "Hasil investigasi Peninjauan Kembali Putaran #{$savedInv['tahap_ke']} dikirim ({$kesLbl})";
-            }
         }
 
-        if ($statusBaru === 'investigasiBerjalan') {
-            try {
-                DB::table('tasks')
-                    ->where('pengaduan_id', $id)
-                    ->where('is_active', true)
-                    ->where('status', 'Selesai')
-                    ->update(['is_active' => false, 'updated_at' => $now]);
-            } catch (\Throwable $e) {
-                // ignore if tasks table unavailable in minimal tests
+        $isPeninjauanKembaliRequest = ($statusLama === 'menungguDirutTahap2' && in_array($statusBaru, ['menungguPilihEksekutor', 'peninjauanKembali'], true))
+            || $request->filled('catatan_peninjauan_kembali');
+        $isSubmitInvestigasi = $request->has('hasil_investigasi')
+            || $request->has('kesimpulan_investigasi')
+            || $request->has('surat_rekomendasi');
+
+        DB::transaction(function () use (
+            $id,
+            $pengaduan,
+            $request,
+            $now,
+            &$statusBaru,
+            $statusLama,
+            &$aksi,
+            &$catatan,
+            $roleName,
+            $oleh,
+            &$updateData,
+            $isPeninjauanKembaliRequest,
+            $isSubmitInvestigasi
+        ) {
+            if ($isPeninjauanKembaliRequest) {
+                \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduan);
             }
-        }
 
-        DB::table('pengaduan_pegawai')->where('id', $id)->update($updateData);
+            if ($isSubmitInvestigasi) {
+                $savedInv = \App\Support\PengaduanInvestigasiHelper::recordRound((int) $id, $pengaduan, [
+                    'eksekutor' => $updateData['eksekutor'] ?? ($pengaduan->eksekutor ?? null),
+                    'eksekutor_divisi_kadiv' => $updateData['eksekutor_divisi_kadiv'] ?? ($pengaduan->eksekutor_divisi_kadiv ?? null),
+                    'petugas_investigasi' => $updateData['petugas_investigasi'] ?? ($pengaduan->petugas_investigasi ?? $oleh),
+                    'oleh' => $oleh,
+                    'role' => $roleName,
+                    'kesimpulan_investigasi' => $updateData['kesimpulan_investigasi'] ?? ($request->input('kesimpulan_investigasi') ?: $pengaduan->kesimpulan_investigasi),
+                    'hasil_investigasi' => $updateData['hasil_investigasi'] ?? $request->input('hasil_investigasi'),
+                    'surat_rekomendasi' => $updateData['surat_rekomendasi'] ?? $request->input('surat_rekomendasi'),
+                    'investigasi_foto' => $request->has('investigasi_foto') ? $request->input('investigasi_foto') : [],
+                    'investigasi_dokumen' => $request->has('investigasi_dokumen') ? $request->input('investigasi_dokumen') : [],
+                    'investigasi_video' => $request->has('investigasi_video') ? $request->input('investigasi_video') : [],
+                    'investigasi_voice' => $request->has('investigasi_voice') ? $request->input('investigasi_voice') : [],
+                    'tanggal' => $now,
+                ]);
 
-        if (!empty($updateData['nomor_surat_putusan'])) {
+                if (empty(trim((string) $catatan))) {
+                    $catatan = \App\Support\PengaduanInvestigasiHelper::buildTimelineSummary(
+                        (int) ($savedInv['tahap_ke'] ?? 1),
+                        (string) ($savedInv['jenis_tahap'] ?? 'investigasi_awal'),
+                        $savedInv['kesimpulan_investigasi'] ?? null,
+                        $savedInv['petugas_investigasi'] ?? $oleh,
+                        $savedInv['hasil_investigasi'] ?? null,
+                        $savedInv['surat_rekomendasi'] ?? null,
+                        PgArrayHelper::parse($savedInv['investigasi_foto'] ?? null),
+                        PgArrayHelper::parse($savedInv['investigasi_dokumen'] ?? null),
+                        PgArrayHelper::parse($savedInv['investigasi_video'] ?? null),
+                        PgArrayHelper::parse($savedInv['investigasi_voice'] ?? null)
+                    );
+                }
+                if (($savedInv['jenis_tahap'] ?? '') === 'peninjauan_kembali' && ! str_contains(strtolower($aksi), 'peninjauan')) {
+                    $kesLbl = strtolower((string) ($savedInv['kesimpulan_investigasi'] ?? '')) === 'terbukti' ? 'TERBUKTI' : 'TIDAK TERBUKTI';
+                    $aksi = "Hasil investigasi Peninjauan Kembali Putaran #{$savedInv['tahap_ke']} dikirim ({$kesLbl})";
+                }
+            }
+
+            if ($statusBaru === 'investigasiBerjalan') {
+                try {
+                    DB::table('tasks')
+                        ->where('pengaduan_id', $id)
+                        ->where('is_active', true)
+                        ->where('status', 'Selesai')
+                        ->update(['is_active' => false, 'updated_at' => $now]);
+                } catch (\Throwable $e) {
+                    // ignore if tasks table unavailable in minimal tests
+                }
+            }
+
+            DB::table('pengaduan_pegawai')->where('id', $id)->update($updateData);
+
+            DB::table('riwayat_status_pengaduan')->insert([
+                'pengaduan_id' => $id,
+                'status' => $statusBaru ?: $statusLama,
+                'status_lama' => $statusLama,
+                'oleh' => $oleh,
+                'role' => $roleName,
+                'aksi' => $aksi,
+                'keterangan' => $catatan,
+                'tanggal' => $now,
+                'created_at' => $now,
+            ]);
+        });
+
+        // Sinkronisasi sekunder ke `sk_sanksi` dijalankan DI LUAR transaksi utama agar constraint DB
+        // tidak membatalkan (SQLSTATE 25P02) perubahan status pengaduan, sekaligus menjaga dokumen 4-slot utuh.
+        if (! empty($updateData['nomor_surat_putusan'])) {
             try {
                 $pRow = DB::table('pengaduan_pegawai')->where('id', $id)->first();
                 $terlaporNik = $pRow->nik_pelaku ?? $pRow->nik;
                 $terlaporNama = $pRow->pihak_terlapor ?? $pRow->nama_pegawai;
                 $peg = null;
-                if (!empty($terlaporNik)) {
+                if (! empty($terlaporNik)) {
                     $peg = DB::table('pegawai')->where('nik', $terlaporNik)->first();
                 }
-                if (!$peg && !empty($terlaporNama)) {
+                if (! $peg && ! empty($terlaporNama)) {
                     $peg = DB::table('pegawai')->where('name', 'ilike', '%' . $terlaporNama . '%')->first();
                 }
 
                 $existingSk = DB::table('sk_sanksi')->where('pengaduan_id', $id)->first();
-                $skPayload = [
-                    'nomor_sk' => $updateData['nomor_surat_putusan'],
-                    'pengaduan_id' => $id,
-                    'pegawai_id' => $peg->id ?? null,
-                    'nik' => $peg->nik ?? $terlaporNik ?? '-',
-                    'nama_pegawai' => $peg->name ?? $terlaporNama ?? '-',
-                    'jenis_sanksi' => $updateData['jenis_sanksi'] ?? 'Sanksi Disiplin',
-                    'jabatan_lama' => $peg->jabatan ?? ($pRow->jabatan_pelaku ?: '-'),
-                    'golongan_lama' => $peg->golongan ?? ($pRow->golongan ?: '-'),
-                    'tanggal_berlaku' => $updateData['tanggal_surat_putusan'] ?? $now->toDateString(),
-                    'ringkasan_pelanggaran' => $updateData['catatan_sdm'] ?? "{$pRow->judul} ({$pRow->nomor_pengaduan})",
-                    'dokumen' => json_encode([
-                        'sk' => !empty($updateData['file_surat_putusan']) ? [$updateData['file_surat_putusan']] : []
-                    ]),
-                    'diterbitkan_oleh' => $oleh,
-                    'created_at' => $now,
-                ];
+                $filePutusan = ! empty($updateData['file_surat_putusan']) ? (string) $updateData['file_surat_putusan'] : null;
 
                 if ($existingSk) {
-                    DB::table('sk_sanksi')->where('id', $existingSk->id)->update($skPayload);
+                    $existingDok = is_string($existingSk->dokumen)
+                        ? (json_decode($existingSk->dokumen, true) ?: [])
+                        : (is_array($existingSk->dokumen) ? $existingSk->dokumen : []);
+                    if ($filePutusan !== null && empty($existingDok['sk'])) {
+                        $existingDok['sk'] = [$filePutusan];
+                    }
+
+                    DB::table('sk_sanksi')->where('id', $existingSk->id)->update([
+                        'nomor_sk' => $updateData['nomor_surat_putusan'],
+                        'pegawai_id' => $existingSk->pegawai_id ?: ($peg->id ?? null),
+                        'nik' => $peg->nik ?? $terlaporNik ?? $existingSk->nik ?? '-',
+                        'nama_pegawai' => $peg->name ?? $terlaporNama ?? $existingSk->nama_pegawai ?? '-',
+                        'jenis_sanksi' => $updateData['jenis_sanksi'] ?? $existingSk->jenis_sanksi ?? 'Sanksi Disiplin',
+                        'jabatan_lama' => $existingSk->jabatan_lama ?: ($peg->jabatan ?? ($pRow->jabatan_pelaku ?: '-')),
+                        'golongan_lama' => $existingSk->golongan_lama ?: ($peg->golongan ?? ($pRow->golongan ?: '-')),
+                        'tanggal_berlaku' => $updateData['tanggal_surat_putusan'] ?? $existingSk->tanggal_berlaku ?? $now->toDateString(),
+                        'ringkasan_pelanggaran' => $updateData['catatan_sdm'] ?? $existingSk->ringkasan_pelanggaran ?? "{$pRow->judul} ({$pRow->nomor_pengaduan})",
+                        'dokumen' => json_encode($existingDok),
+                        'diterbitkan_oleh' => $oleh,
+                    ]);
                 } else {
-                    DB::table('sk_sanksi')->insert($skPayload);
+                    $buktiList = array_values(array_filter(array_merge(
+                        PgArrayHelper::parse($pRow->foto_bukti ?? null),
+                        PgArrayHelper::parse($pRow->dokumen_pendukung ?? null)
+                    )));
+                    $invList = array_values(array_filter(array_merge(
+                        PgArrayHelper::parse($pRow->investigasi_foto ?? null),
+                        PgArrayHelper::parse($pRow->investigasi_dokumen ?? null)
+                    )));
+                    $fallbackDoc = $filePutusan ?: 'Putusan-SDM';
+
+                    DB::table('sk_sanksi')->insert([
+                        'nomor_sk' => $updateData['nomor_surat_putusan'],
+                        'pengaduan_id' => $id,
+                        'pegawai_id' => $peg->id ?? null,
+                        'nik' => $peg->nik ?? $terlaporNik ?? '-',
+                        'nama_pegawai' => $peg->name ?? $terlaporNama ?? '-',
+                        'jenis_sanksi' => $updateData['jenis_sanksi'] ?? 'Sanksi Disiplin',
+                        'tingkat' => 'Sedang',
+                        'jabatan_lama' => $peg->jabatan ?? ($pRow->jabatan_pelaku ?: '-'),
+                        'golongan_lama' => $peg->golongan ?? ($pRow->golongan ?: '-'),
+                        'nominal_penurunan_gaji' => 0,
+                        'tanggal_berlaku' => $updateData['tanggal_surat_putusan'] ?? $now->toDateString(),
+                        'ringkasan_pelanggaran' => $updateData['catatan_sdm'] ?? "{$pRow->judul} ({$pRow->nomor_pengaduan})",
+                        'validasi_lisan_dirut' => true,
+                        'disetujui_oleh' => 'Direktur Utama',
+                        'dokumen' => json_encode([
+                            'sk' => [$fallbackDoc],
+                            'bukti_pelanggaran' => ! empty($buktiList) ? $buktiList : [$fallbackDoc],
+                            'hasil_investigasi_spi' => ! empty($invList) ? $invList : [$fallbackDoc],
+                            'keputusan_direksi' => [! empty($pRow->catatan_dirut_tahap2) ? $pRow->catatan_dirut_tahap2 : $fallbackDoc],
+                        ]),
+                        'diterbitkan_oleh' => $oleh,
+                        'created_at' => $now,
+                    ]);
                 }
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('Sinkronisasi sk_sanksi api gagal: ' . $e->getMessage());
             }
         }
-
-        DB::table('riwayat_status_pengaduan')->insert([
-            'pengaduan_id' => $id,
-            'status' => $statusBaru ?: $statusLama,
-            'status_lama' => $statusLama,
-            'oleh' => $oleh,
-            'role' => $roleName,
-            'aksi' => $aksi,
-            'keterangan' => $catatan,
-            'tanggal' => $now,
-            'created_at' => $now,
-        ]);
 
         AuditLogController::record(
             'UPDATE',
@@ -2768,7 +3092,7 @@ class ApiPegawaiController extends Controller
                         (string) $executorNik,
                         "Penugasan Pengaduan {$nomor}",
                         "Anda ditugaskan pada pengaduan {$nomor}: {$aksi}.",
-                        ['type' => 'task', 'pengaduan_id' => $id, 'nomor' => $nomor]
+                        ['type' => 'pengaduan', 'id' => (string) $id, 'pengaduan_id' => $id, 'nomor' => $nomor]
                     );
                 } else {
                     $ekRole = strtolower((string) ($p->eksekutor ?: 'tpdpk'));
@@ -2788,10 +3112,76 @@ class ApiPegawaiController extends Controller
                     "Pengaduan {$nomor} menunggu tindak lanjut / Surat Putusan Sanksi dari SDM.",
                     $customData
                 );
+            } elseif ($statusLower === 'selesai' || $statusLower === 'arsip') {
+                try {
+                    DB::table('notifikasi')
+                        ->where('pengaduan_id', $id)
+                        ->where('dibaca', false)
+                        ->update(['dibaca' => true]);
+                } catch (\Throwable $e) {}
+
+                $judulSelesai = $statusLower === 'arsip'
+                    ? "Pengaduan {$nomor} Diarsipkan"
+                    : "Pengaduan {$nomor} Selesai";
+                $noSk = ! empty($p->nomor_surat_putusan) ? " ({$p->nomor_surat_putusan})" : '';
+                $pesanSelesai = $statusLower === 'arsip'
+                    ? "Pengaduan {$nomor} telah diarsipkan: {$aksi}."
+                    : "Pengaduan {$nomor} telah selesai ditindaklanjuti{$noSk}: {$aksi}.";
+
+                OneSignalService::kirimNotifikasiRole(
+                    ['sdm', 'direktur', 'kspi'],
+                    $judulSelesai,
+                    $pesanSelesai,
+                    $customData
+                );
+
+                if (! empty($p->nik_pelaku) && (string) $p->nik_pelaku !== (string) ($p->nik ?? '')) {
+                    OneSignalService::kirimNotifikasiPegawai(
+                        (string) $p->nik_pelaku,
+                        $judulSelesai,
+                        $pesanSelesai,
+                        $customData
+                    );
+                }
             }
         } catch (\Throwable $e) {
             Log::warning('ApiPegawaiController dispatchPengaduanNotification failed: ' . $e->getMessage());
         }
+    }
+
+    protected function isSdmOrAdmin($user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+
+        $userLevel = (string) ($user->userlevel ?? $user->role ?? '5');
+        $dbRole = strtolower(trim((string) ($user->role ?? '')));
+        $jabatan = strtolower(trim((string) ($user->jabatan ?? '')));
+
+        return $userLevel === '1'
+            || in_array($dbRole, ['sdm', 'admin'], true)
+            || str_contains($jabatan, 'sdm');
+    }
+
+    protected function canManageAgenda($user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+        if ($this->isSdmOrAdmin($user) || $this->isCutiApprover($user)) {
+            return true;
+        }
+
+        $dbRole = strtolower(trim((string) ($user->role ?? '')));
+        $jabatan = strtolower(trim((string) ($user->jabatan ?? '')));
+
+        return in_array($dbRole, ['kadiv', 'kadivkategori', 'kspi', 'tpdpk', 'direktur', 'dirut'], true)
+            || str_contains($jabatan, 'kadiv')
+            || str_contains($jabatan, 'kepala divisi')
+            || str_contains($jabatan, 'spi')
+            || str_contains($jabatan, 'tpdpk')
+            || str_contains($jabatan, 'direktur');
     }
 
     /**
@@ -2799,9 +3189,14 @@ class ApiPegawaiController extends Controller
      */
     public function dokumenResmi(Request $request)
     {
-        $pegawai = $this->getPegawaiByRequest($request);
-        if ($resp = $this->checkPegawaiAccess($pegawai)) {
-            return $resp;
+        $authUser = $request->attributes->get('auth_user');
+        $scopeAll = $request->query('scope') === 'all' && $authUser && $this->isSdmOrAdmin($authUser);
+
+        $pegawai = $scopeAll ? $authUser : $this->getPegawaiByRequest($request);
+        if (! $scopeAll) {
+            if ($resp = $this->checkPegawaiAccess($pegawai)) {
+                return $resp;
+            }
         }
 
         try {
@@ -2810,8 +3205,9 @@ class ApiPegawaiController extends Controller
                 : null;
             $nik = (string) ($pegawai->nik ?? '');
 
-            $dokumenList = DB::table('dokumen_pegawai')
-                ->where(function ($q) use ($pegawaiUuid, $nik) {
+            $query = DB::table('dokumen_pegawai');
+            if (! $scopeAll) {
+                $query->where(function ($q) use ($pegawaiUuid, $nik) {
                     if ($pegawaiUuid && \Illuminate\Support\Str::isUuid((string) $pegawaiUuid)) {
                         $q->where('pegawai_id', $pegawaiUuid);
                     }
@@ -2819,12 +3215,15 @@ class ApiPegawaiController extends Controller
                         $q->orWhereRaw('pegawai_id::text = ?', [(string) $nik]);
                     }
                     $q->orWhereNull('pegawai_id');
-                })
+                });
+            }
+
+            $dokumenList = $query
                 ->orderByDesc('created_at')
                 ->get()
                 ->map(function ($d) use ($request) {
                     $fileUrl = $d->file_url ?? '';
-                    if (! empty($fileUrl) && $fileUrl !== '#') {
+                    if (! empty($fileUrl) && $fileUrl !== '#' && ! str_starts_with($fileUrl, 'data:')) {
                         $parsed = parse_url($fileUrl);
                         $path = $parsed['path'] ?? '';
                         if (! empty($path) && str_starts_with($path, '/uploads/')) {
@@ -2911,25 +3310,49 @@ class ApiPegawaiController extends Controller
             return response()->json(['success' => false, 'message' => 'Berkas fisik dokumen belum diunggah oleh SDM.'], 404);
         }
 
-        $parsedPath = parse_url($doc->file_url, PHP_URL_PATH);
-        $relativePath = ltrim($parsedPath ?? '', '/');
-        $fullPath = public_path($relativePath);
-
-        if (! File::exists($fullPath)) {
-            $baseName = basename($parsedPath);
-            $fullPath = public_path('uploads/dokumen/' . $baseName);
-        }
-
-        if (! File::exists($fullPath)) {
-            $cleanName = preg_replace('/^\d+_/', '', basename($parsedPath));
-            $matches = glob(public_path('uploads/dokumen/*') . $cleanName);
-            if (! empty($matches) && File::exists($matches[0])) {
-                $fullPath = $matches[0];
+        if (str_starts_with(strtolower((string) $doc->file_url), 'data:')) {
+            $commaIdx = strpos((string) $doc->file_url, ',');
+            if ($commaIdx !== false) {
+                $header = substr((string) $doc->file_url, 5, $commaIdx - 5);
+                $mime = explode(';', $header)[0] ?: 'application/octet-stream';
+                $rawB64 = substr((string) $doc->file_url, $commaIdx + 1);
+                $bytes = base64_decode(preg_replace('/\s+/', '', $rawB64), true);
+                if ($bytes !== false) {
+                    $fileName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string) ($doc->file_nama ?? 'Dokumen.pdf'));
+                    return response($bytes, 200, [
+                        'Content-Type' => $mime,
+                        'Content-Disposition' => 'attachment; filename="' . $fileName . '"',
+                    ]);
+                }
             }
         }
 
-        if (File::exists($fullPath)) {
-            return response()->download($fullPath, $doc->file_nama ?? 'Dokumen.pdf');
+        $parsedPath = parse_url($doc->file_url, PHP_URL_PATH);
+        $relativePath = ltrim(str_replace(['../', '..\\', "\0"], '', $parsedPath ?? ''), '/\\');
+        $publicRoot = realpath(public_path());
+        $fullPath = public_path($relativePath);
+
+        if (! File::exists($fullPath)) {
+            $baseName = basename($relativePath);
+            $fullPath = public_path('uploads/dokumen/' . $baseName);
+        }
+
+        if (! File::exists($fullPath) && ! empty($relativePath)) {
+            $cleanName = basename(preg_replace('/^\d+_/', '', basename($relativePath)));
+            $uploadDir = public_path('uploads/dokumen');
+            if ($cleanName !== '' && File::isDirectory($uploadDir)) {
+                foreach (File::files($uploadDir) as $fileInfo) {
+                    if (str_ends_with($fileInfo->getFilename(), $cleanName)) {
+                        $fullPath = $fileInfo->getPathname();
+                        break;
+                    }
+                }
+            }
+        }
+
+        $realFile = realpath($fullPath);
+        if ($realFile && $publicRoot && str_starts_with($realFile, $publicRoot . DIRECTORY_SEPARATOR) && File::exists($realFile)) {
+            return response()->download($realFile, $doc->file_nama ?? 'Dokumen.pdf');
         }
 
         return response()->json(['success' => false, 'message' => 'Berkas fisik tidak ditemukan di server.'], 404);
@@ -2941,36 +3364,40 @@ class ApiPegawaiController extends Controller
     public function pengumuman(Request $request)
     {
         $pegawai = $request->attributes->get('auth_user');
-        if (! $pegawai) {
-            $xNik = $request->header('X-NIK') ?: $request->header('X-Nik') ?: $request->header('x-nik') ?: $request->query('nik');
-            if (! empty($xNik)) {
-                $pegawai = DB::table('pegawai')->where('nik', (string) $xNik)->first();
-            }
-        }
+        $scopeAll = $request->query('scope') === 'all' && $pegawai && $this->isSdmOrAdmin($pegawai);
 
         try {
-            $list = DB::table('pengumuman')
-                ->where('aktif', true)
-                ->where(function ($q) {
-                    $q->whereNull('kedaluwarsa_pada')
-                      ->orWhere('kedaluwarsa_pada', '>=', now());
-                })
-                ->where(function ($q) {
-                    $q->whereNull('terbit_pada')
-                      ->orWhere('terbit_pada', '<=', now());
-                })
+            $query = DB::table('pengumuman');
+            if (! $scopeAll) {
+                $query->where('aktif', true)
+                    ->where(function ($q) {
+                        $q->whereNull('kedaluwarsa_pada')
+                          ->orWhere('kedaluwarsa_pada', '>=', now());
+                    })
+                    ->where(function ($q) {
+                        $q->whereNull('terbit_pada')
+                          ->orWhere('terbit_pada', '<=', now());
+                    });
+            }
+
+            $rows = $query
                 ->orderByDesc('disematkan')
                 ->orderByDesc('terbit_pada')
                 ->orderByDesc('created_at')
-                ->get()
-                ->map(function ($p) use ($pegawai) {
-                    $isRead = false;
-                    if ($pegawai) {
-                        $isRead = DB::table('pengumuman_dibaca')
-                            ->where('pengumuman_id', $p->id)
-                            ->where('pegawai_id', $pegawai->id)
-                            ->exists();
-                    }
+                ->get();
+
+            $readMap = [];
+            if ($pegawai && $rows->isNotEmpty()) {
+                $readMap = DB::table('pengumuman_dibaca')
+                    ->where('pegawai_id', $pegawai->id)
+                    ->whereIn('pengumuman_id', $rows->pluck('id')->all())
+                    ->pluck('pengumuman_id')
+                    ->flip()
+                    ->all();
+            }
+
+            $list = $rows->map(function ($p) use ($readMap) {
+                    $isRead = isset($readMap[$p->id]);
 
                     $lampiranUrl = null;
                     if (! empty($p->lampiran_url)) {
@@ -3016,9 +3443,10 @@ class ApiPegawaiController extends Controller
                 'data' => $list,
             ]);
         } catch (\Throwable $e) {
+            Log::warning('ApiPegawaiController pengumuman error: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal mengambil pengumuman: ' . $e->getMessage(),
+                'message' => 'Gagal mengambil data pengumuman.',
                 'data' => [],
             ], 500);
         }
@@ -3029,13 +3457,7 @@ class ApiPegawaiController extends Controller
      */
     public function markPengumumanRead(Request $request, $id)
     {
-        $pegawai = $this->getPegawaiByRequest($request);
-        if (! $pegawai) {
-            $xNik = $request->header('X-NIK') ?: $request->header('X-Nik') ?: $request->header('x-nik') ?: $request->query('nik');
-            if (! empty($xNik)) {
-                $pegawai = DB::table('pegawai')->where('nik', (string) $xNik)->first();
-            }
-        }
+        $pegawai = $request->attributes->get('auth_user');
         if (! $pegawai) {
             return response()->json([
                 'success' => false,
@@ -3059,7 +3481,8 @@ class ApiPegawaiController extends Controller
                 'message' => 'Pengumuman ditandai sebagai telah dibaca.',
             ]);
         } catch (\Throwable $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            Log::warning('ApiPegawaiController markPengumumanRead error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Gagal menandai pengumuman sebagai terbaca.'], 500);
         }
     }
 
@@ -3081,14 +3504,47 @@ class ApiPegawaiController extends Controller
                 ->where('dibaca', false)
                 ->count();
 
-            $rows = DB::table('notifikasi')
+            $rawRows = DB::table('notifikasi')
                 ->where('untuk_pegawai_id', $authUser->id)
                 ->orderByDesc('waktu')
                 ->orderByDesc('id')
                 ->limit($limit)
-                ->get()
-                ->map(function ($n) {
+                ->get();
+
+            $pengaduanIds = $rawRows->pluck('pengaduan_id')->filter()->unique()->values()->all();
+            $pengaduanMeta = [];
+            if (! empty($pengaduanIds)) {
+                try {
+                    $pengaduanRows = DB::table('pengaduan_pegawai')
+                        ->whereIn('id', $pengaduanIds)
+                        ->get(['id', 'status', 'nomor_surat_putusan']);
+                    foreach ($pengaduanRows as $pgRow) {
+                        $pengaduanMeta[(int) $pgRow->id] = $pgRow;
+                    }
+                } catch (\Throwable $e) {
+                    $pengaduanMeta = [];
+                }
+            }
+
+            $rows = $rawRows->map(function ($n) use ($pengaduanMeta) {
                     $meta = \App\Http\Controllers\NotifikasiController::resolveMeta($n);
+                    $pgId = isset($n->pengaduan_id) ? (int) $n->pengaduan_id : null;
+                    $pgInfo = ($pgId !== null && isset($pengaduanMeta[$pgId])) ? $pengaduanMeta[$pgId] : null;
+                    $pgStatus = $pgInfo->status ?? null;
+                    $pgStatusLabel = match (strtolower((string) $pgStatus)) {
+                        'selesai' => 'Selesai (SK Terbit)',
+                        'arsip' => 'Diarsipkan',
+                        'menunggusdm', 'sdmpemberiansanksi', 'tindaklanjutsdm' => 'Menunggu SDM',
+                        'menunggudiruttahap1' => 'Menunggu Dirut Tahap 1',
+                        'menunggudiruttahap2' => 'Menunggu Dirut Tahap 2',
+                        'menunggudiruttahap3' => 'Menunggu Dirut Tahap 3',
+                        'investigasiberjalan', 'menungguinvestigasi' => 'Investigasi Berjalan',
+                        'reviewkspi', 'menungguriviewkspi', 'menunggureviewkspi' => 'Review KSPI',
+                        'menunggupiliheksekutor' => 'Pilih Eksekutor',
+                        'menunggukadiv' => 'Menunggu Kadiv',
+                        default => $pgStatus ? (string) $pgStatus : null,
+                    };
+
                     return [
                         'id' => (int) $n->id,
                         'untuk_pegawai_id' => (string) $n->untuk_pegawai_id,
@@ -3097,7 +3553,10 @@ class ApiPegawaiController extends Controller
                         'dibaca' => (bool) ($n->dibaca ?? false),
                         'waktu' => (string) ($n->waktu ?? $n->created_at ?? now()->toIso8601String()),
                         'pengumuman_id' => isset($n->pengumuman_id) ? (int) $n->pengumuman_id : null,
-                        'pengaduan_id' => isset($n->pengaduan_id) ? (int) $n->pengaduan_id : null,
+                        'pengaduan_id' => $pgId,
+                        'pengaduan_status' => $pgStatus,
+                        'pengaduan_status_label' => $pgStatusLabel,
+                        'nomor_surat_putusan' => $pgInfo->nomor_surat_putusan ?? null,
                         'task_id' => isset($n->task_id) ? (int) $n->task_id : null,
                         'type' => $meta['type'] ?? 'general',
                     ];
@@ -3113,7 +3572,7 @@ class ApiPegawaiController extends Controller
             Log::warning('ApiPegawaiController getNotifikasi error: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Gagal mengambil notifikasi: ' . $e->getMessage(),
+                'message' => 'Gagal mengambil notifikasi.',
                 'unread_count' => 0,
                 'data' => [],
             ], 500);
@@ -3141,7 +3600,8 @@ class ApiPegawaiController extends Controller
                 'updated' => $updated > 0,
             ]);
         } catch (\Throwable $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            Log::warning('ApiPegawaiController markNotifikasiRead error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Gagal memperbarui status notifikasi.'], 500);
         }
     }
 
@@ -3166,7 +3626,8 @@ class ApiPegawaiController extends Controller
                 'updated_count' => $updated,
             ]);
         } catch (\Throwable $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            Log::warning('ApiPegawaiController markAllNotifikasiRead error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Gagal menandai seluruh notifikasi sebagai dibaca.'], 500);
         }
     }
 
@@ -3184,18 +3645,36 @@ class ApiPegawaiController extends Controller
             ]);
         }
 
+        if (str_contains($path, "\0") || str_contains($path, '..')) {
+            return response()->json(['message' => 'Akses berkas ditolak.'], 403);
+        }
+
         $safePath = ltrim(str_replace(['../', '..\\'], '', $path), '/\\');
         $safePath = preg_replace('#^(api/v1/|storage/)+#i', '', $safePath);
-        $filePath = storage_path('app/public/' . $safePath);
-
-        if (! file_exists($filePath)) {
-            if (file_exists(public_path('storage/' . $safePath))) {
-                $filePath = public_path('storage/' . $safePath);
-            } elseif (file_exists(public_path($safePath))) {
-                $filePath = public_path($safePath);
-            } else {
-                return response()->json(['message' => 'Berkas tidak ditemukan.'], 404);
+        foreach (explode('/', str_replace('\\', '/', $safePath)) as $seg) {
+            if ($seg !== '' && str_starts_with($seg, '.')) {
+                return response()->json(['message' => 'Akses berkas sensitif ditolak.'], 403);
             }
+        }
+
+        $allowedCandidates = [
+            [storage_path('app/public'), storage_path('app/public/' . $safePath)],
+            [public_path('storage'), public_path('storage/' . $safePath)],
+            [public_path('uploads'), public_path($safePath)],
+        ];
+
+        $filePath = null;
+        foreach ($allowedCandidates as [$rootDir, $candidate]) {
+            $realRoot = realpath($rootDir);
+            $realCandidate = realpath($candidate);
+            if ($realRoot && $realCandidate && str_starts_with($realCandidate, $realRoot . DIRECTORY_SEPARATOR) && is_file($realCandidate)) {
+                $filePath = $realCandidate;
+                break;
+            }
+        }
+
+        if (! $filePath) {
+            return response()->json(['message' => 'Berkas tidak ditemukan.'], 404);
         }
 
         $mimeType = mime_content_type($filePath) ?: 'application/octet-stream';
@@ -3207,5 +3686,504 @@ class ApiPegawaiController extends Controller
             'Content-Type' => $mimeType,
             'Cache-Control' => 'public, max-age=86400',
         ]);
+    }
+
+    /**
+     * Helper format 1 baris pengumuman untuk API Mobile.
+     */
+    protected function formatPengumumanRow(object $p, bool $isRead = false): array
+    {
+        $lampiranUrl = null;
+        if (! empty($p->lampiran_url)) {
+            $rawPath = (string) $p->lampiran_url;
+            if (str_contains($rawPath, '/storage/')) {
+                $subPath = ltrim(substr($rawPath, strpos($rawPath, '/storage/') + strlen('/storage/')), '/');
+                $lampiranUrl = url('/api/v1/storage/' . $subPath);
+            } elseif (str_starts_with(strtolower($rawPath), 'data:') || str_starts_with($rawPath, 'http://') || str_starts_with($rawPath, 'https://')) {
+                $lampiranUrl = $rawPath;
+            } else {
+                $lampiranUrl = url('/api/v1/storage/' . ltrim($rawPath, '/'));
+            }
+        }
+
+        return [
+            'id' => (int) $p->id,
+            'judul' => $p->judul,
+            'isi' => $p->isi,
+            'prioritas' => ($p->prioritas === true || $p->prioritas === 1 || $p->prioritas === 'penting' || $p->prioritas === '1') ? 'penting' : 'umum',
+            'is_pinned' => (bool) ($p->disematkan ?? false),
+            'disematkan' => (bool) ($p->disematkan ?? false),
+            'aktif' => (bool) ($p->aktif ?? true),
+            'tgl_publikasi' => ! empty($p->terbit_pada) ? substr((string) $p->terbit_pada, 0, 10) : substr((string) $p->created_at, 0, 10),
+            'terbit_pada' => $p->terbit_pada,
+            'kedaluwarsa_pada' => $p->kedaluwarsa_pada,
+            'target_roles' => PgArrayHelper::parse($p->target_roles ?? null),
+            'penulis' => $p->pembuat ?? 'Admin SDM',
+            'pembuat' => $p->pembuat ?? 'Admin SDM',
+            'pembuat_id' => $p->pembuat_id ?? null,
+            'lampiran_url' => $lampiranUrl,
+            'lampiran_nama' => $p->lampiran_nama ?? null,
+            'is_read' => $isRead,
+            'created_at' => $p->created_at,
+            'updated_at' => $p->updated_at ?? null,
+        ];
+    }
+
+    public function storePengumuman(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat membuat pengumuman.'], 403);
+        }
+
+        $request->validate([
+            'judul' => 'required|string|max:255',
+            'isi' => 'required|string',
+            'prioritas' => 'nullable',
+            'disematkan' => 'nullable|boolean',
+            'aktif' => 'nullable|boolean',
+            'target_roles' => 'nullable|array',
+            'terbit_pada' => 'nullable|date',
+            'kedaluwarsa_pada' => 'nullable|date',
+            'lampiran_url' => 'nullable|string',
+            'lampiran_nama' => 'nullable|string|max:255',
+        ]);
+
+        $now = now();
+        $prioritasRaw = $request->input('prioritas');
+        $isPenting = $prioritasRaw === true || $prioritasRaw === 1 || $prioritasRaw === '1' || strtolower((string) $prioritasRaw) === 'penting';
+        $targetRoles = $request->input('target_roles', ['pegawai', 'kadivKategori', 'kspi', 'tpdpk', 'direktur', 'sdm', 'keuangan']);
+        $aktif = $request->has('aktif') ? $request->boolean('aktif') : true;
+
+        $pembuatId = (! empty($authUser->id) && \Illuminate\Support\Str::isUuid((string) $authUser->id)) ? (string) $authUser->id : null;
+
+        $id = DB::table('pengumuman')->insertGetId([
+            'judul' => trim((string) $request->input('judul')),
+            'isi' => trim((string) $request->input('isi')),
+            'prioritas' => $isPenting,
+            'disematkan' => $request->boolean('disematkan', false),
+            'aktif' => $aktif,
+            'target_roles' => $this->toPgArray(is_array($targetRoles) ? $targetRoles : []),
+            'pembuat' => $authUser->name ?? 'Admin SDM',
+            'pembuat_id' => $pembuatId,
+            'terbit_pada' => $request->input('terbit_pada'),
+            'kedaluwarsa_pada' => $request->input('kedaluwarsa_pada'),
+            'lampiran_url' => $request->input('lampiran_url'),
+            'lampiran_nama' => $request->input('lampiran_nama'),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        $row = DB::table('pengumuman')->where('id', $id)->first();
+        if ($row && $aktif && (empty($row->terbit_pada) || Carbon::parse($row->terbit_pada)->lte($now)) && class_exists(OneSignalService::class)) {
+            try {
+                OneSignalService::kirimPengumuman(
+                    (string) $row->judul,
+                    (string) $row->isi,
+                    is_array($targetRoles) ? $targetRoles : [],
+                    ['type' => 'pengumuman', 'pengumuman_id' => (int) $id]
+                );
+            } catch (\Throwable $e) {
+                Log::warning('storePengumuman OneSignal failed: ' . $e->getMessage());
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Pengumuman berhasil disimpan.',
+            'data' => $row ? $this->formatPengumumanRow($row, false) : ['id' => $id],
+        ]);
+    }
+
+    public function updatePengumuman(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat mengubah pengumuman.'], 403);
+        }
+
+        $existing = DB::table('pengumuman')->where('id', (int) $id)->first();
+        if (! $existing) {
+            return response()->json(['success' => false, 'message' => 'Pengumuman tidak ditemukan.'], 404);
+        }
+
+        $updateData = ['updated_at' => now()];
+        if ($request->filled('judul')) {
+            $updateData['judul'] = trim((string) $request->input('judul'));
+        }
+        if ($request->filled('isi')) {
+            $updateData['isi'] = trim((string) $request->input('isi'));
+        }
+        if ($request->has('prioritas')) {
+            $pRaw = $request->input('prioritas');
+            $updateData['prioritas'] = ($pRaw === true || $pRaw === 1 || $pRaw === '1' || strtolower((string) $pRaw) === 'penting');
+        }
+        if ($request->has('disematkan')) {
+            $updateData['disematkan'] = $request->boolean('disematkan');
+        }
+        if ($request->has('aktif')) {
+            $updateData['aktif'] = $request->boolean('aktif');
+        }
+        if ($request->has('target_roles')) {
+            $tr = $request->input('target_roles');
+            $updateData['target_roles'] = $this->toPgArray(is_array($tr) ? $tr : []);
+        }
+        if ($request->has('terbit_pada')) {
+            $updateData['terbit_pada'] = $request->input('terbit_pada');
+        }
+        if ($request->has('kedaluwarsa_pada')) {
+            $updateData['kedaluwarsa_pada'] = $request->input('kedaluwarsa_pada');
+        }
+        if ($request->has('lampiran_url')) {
+            $updateData['lampiran_url'] = $request->input('lampiran_url');
+        }
+        if ($request->has('lampiran_nama')) {
+            $updateData['lampiran_nama'] = $request->input('lampiran_nama');
+        }
+
+        DB::table('pengumuman')->where('id', (int) $id)->update($updateData);
+        $updated = DB::table('pengumuman')->where('id', (int) $id)->first();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Pengumuman berhasil diperbarui.',
+            'data' => $updated ? $this->formatPengumumanRow($updated, false) : null,
+        ]);
+    }
+
+    public function togglePengumumanStatus(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat mengubah status pengumuman.'], 403);
+        }
+
+        $existing = DB::table('pengumuman')->where('id', (int) $id)->first();
+        if (! $existing) {
+            return response()->json(['success' => false, 'message' => 'Pengumuman tidak ditemukan.'], 404);
+        }
+
+        $aktif = $request->has('aktif') ? $request->boolean('aktif') : ! ((bool) $existing->aktif);
+        DB::table('pengumuman')->where('id', (int) $id)->update([
+            'aktif' => $aktif,
+            'updated_at' => now(),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => $aktif ? 'Pengumuman diaktifkan.' : 'Pengumuman dinonaktifkan.',
+            'data' => ['id' => (int) $id, 'aktif' => $aktif],
+        ]);
+    }
+
+    public function deletePengumuman(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat menghapus pengumuman.'], 403);
+        }
+
+        $deleted = DB::table('pengumuman')->where('id', (int) $id)->delete();
+        if (! $deleted) {
+            return response()->json(['success' => false, 'message' => 'Pengumuman tidak ditemukan.'], 404);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Pengumuman berhasil dihapus.']);
+    }
+
+    public function getAgenda(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        try {
+            $query = DB::table('agenda')->orderBy('tanggal')->orderBy('id');
+
+            $tahun = (int) $request->query('tahun', 0);
+            $bulan = (int) $request->query('bulan', 0);
+            if ($tahun > 0 && $bulan >= 1 && $bulan <= 12) {
+                $prefix = sprintf('%04d-%02d', $tahun, $bulan);
+                $startDate = "{$prefix}-01";
+                $endDate = Carbon::parse($startDate)->endOfMonth()->toDateString();
+                $query->where('tanggal', '>=', $startDate)->where('tanggal', '<=', $endDate);
+            } elseif ($request->boolean('upcoming')) {
+                $query->where('tanggal', '>=', now()->toDateString());
+            }
+
+            $limit = min(max((int) $request->query('limit', 50), 1), 100);
+            $rows = $query->limit($limit)->get();
+
+            return response()->json(['success' => true, 'data' => $rows]);
+        } catch (\Throwable $e) {
+            Log::warning('ApiPegawaiController getAgenda error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Gagal mengambil agenda.', 'data' => []], 500);
+        }
+    }
+
+    public function storeAgenda(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->canManageAgenda($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Anda tidak memiliki wewenang mengelola agenda.'], 403);
+        }
+
+        $request->validate([
+            'judul' => 'required|string|max:200',
+            'tanggal' => 'required|date',
+            'deskripsi' => 'nullable|string',
+            'waktu' => 'nullable|string|max:100',
+            'lokasi' => 'nullable|string|max:200',
+        ]);
+
+        $now = now();
+        $tanggalStr = Carbon::parse($request->input('tanggal'))->toDateString();
+        $id = DB::table('agenda')->insertGetId([
+            'judul' => trim((string) $request->input('judul')),
+            'deskripsi' => $request->input('deskripsi'),
+            'tanggal' => $tanggalStr,
+            'waktu' => $request->input('waktu'),
+            'lokasi' => $request->input('lokasi'),
+            'dibuat_oleh' => $request->input('dibuat_oleh') ?: ($authUser->name ?? 'SDM'),
+            'created_at' => $now,
+        ]);
+
+        $row = DB::table('agenda')->where('id', $id)->first();
+        return response()->json(['success' => true, 'message' => 'Agenda berhasil disimpan.', 'data' => $row]);
+    }
+
+    public function deleteAgenda(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->canManageAgenda($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Anda tidak memiliki wewenang menghapus agenda.'], 403);
+        }
+
+        $deleted = DB::table('agenda')->where('id', (int) $id)->delete();
+        if (! $deleted) {
+            return response()->json(['success' => false, 'message' => 'Agenda tidak ditemukan.'], 404);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Agenda berhasil dihapus.']);
+    }
+
+    public function getTasks(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        $userLevel = (string) ($authUser->userlevel ?? $authUser->role ?? '5');
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $isKspiOrAdmin = ($userLevel === '1') || in_array($dbRole, ['kspi', 'admin', 'direktur'], true);
+
+        try {
+            $query = DB::table('tasks')
+                ->leftJoin('pengaduan_pegawai', 'tasks.pengaduan_id', '=', 'pengaduan_pegawai.id')
+                ->where('tasks.is_active', true)
+                ->select(
+                    'tasks.*',
+                    'pengaduan_pegawai.nomor_pengaduan as p_nomor_pengaduan',
+                    'pengaduan_pegawai.nama_pegawai as p_nama_pegawai',
+                    'pengaduan_pegawai.pihak_terlapor as p_pihak_terlapor',
+                    'pengaduan_pegawai.anonim as p_anonim'
+                )
+                ->orderByDesc('tasks.created_at');
+
+            if (! $isKspiOrAdmin) {
+                $query->where('tasks.assigned_to', (string) $authUser->id);
+            }
+
+            $rows = $query->get()->map(function ($t) {
+                $proof = is_string($t->proof_files)
+                    ? (json_decode($t->proof_files, true) ?: [])
+                    : (is_array($t->proof_files) ? $t->proof_files : []);
+                return [
+                    'id' => (int) $t->id,
+                    'pengaduan_id' => $t->pengaduan_id !== null ? (int) $t->pengaduan_id : 0,
+                    'assigned_to' => (string) ($t->assigned_to ?? ''),
+                    'assigned_by' => $t->assigned_by,
+                    'assigned_by_name' => $t->assigned_by_name,
+                    'title' => (string) ($t->title ?? ''),
+                    'category' => $t->category,
+                    'description' => $t->description,
+                    'status' => (string) ($t->status ?? 'Menunggu'),
+                    'notes' => $t->notes,
+                    'proof_files' => $proof,
+                    'is_active' => (bool) ($t->is_active ?? true),
+                    'created_at' => $t->created_at,
+                    'updated_at' => $t->updated_at,
+                    'pengaduan_pegawai' => $t->pengaduan_id ? [
+                        'nomor_pengaduan' => $t->p_nomor_pengaduan,
+                        'nama_pegawai' => ! empty($t->p_anonim) ? 'Anonim' : $t->p_nama_pegawai,
+                        'pihak_terlapor' => $t->p_pihak_terlapor,
+                    ] : null,
+                ];
+            });
+
+            return response()->json(['success' => true, 'data' => $rows]);
+        } catch (\Throwable $e) {
+            Log::warning('ApiPegawaiController getTasks error: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Gagal mengambil daftar tugas.', 'data' => []], 500);
+        }
+    }
+
+    public function updateTaskStatusApi(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+
+        $request->validate([
+            'status' => 'required|in:Menunggu,Diproses,Selesai',
+            'notes' => 'nullable|string',
+            'proof_files' => 'nullable|array',
+        ]);
+
+        $task = DB::table('tasks')->where('id', (int) $id)->first();
+        if (! $task) {
+            return response()->json(['success' => false, 'message' => 'Tugas tidak ditemukan.'], 404);
+        }
+
+        $dbRole = strtolower((string) ($authUser->role ?? ''));
+        $isOwner = (string) ($task->assigned_to ?? '') === (string) $authUser->id;
+        if (! $isOwner && ! in_array($dbRole, ['kspi', 'admin', 'direktur'], true)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Anda tidak ditugaskan pada task ini.'], 403);
+        }
+
+        $now = now();
+        $currentProof = is_string($task->proof_files) ? (json_decode($task->proof_files, true) ?: []) : [];
+        $newProof = is_array($request->input('proof_files')) ? $request->input('proof_files') : [];
+        $allProof = array_values(array_unique(array_merge($currentProof, $newProof)));
+        $statusBaru = (string) $request->input('status');
+        $notes = $request->input('notes') ?: $task->notes;
+
+        DB::transaction(function () use ($id, $task, $statusBaru, $notes, $allProof, $now, $authUser, $dbRole) {
+            DB::table('tasks')->where('id', (int) $id)->update([
+                'status' => $statusBaru,
+                'notes' => $notes,
+                'proof_files' => json_encode($allProof),
+                'updated_at' => $now,
+            ]);
+
+            if ($statusBaru === 'Selesai' && ! empty($task->pengaduan_id)) {
+                $oleh = $authUser->name ?? $authUser->nama ?? 'Eksekutor';
+                DB::table('pengaduan_pegawai')->where('id', (int) $task->pengaduan_id)->update([
+                    'status' => 'menungguReviewKspi',
+                    'hasil_investigasi' => $notes ?: 'Tugas investigasi diselesaikan oleh eksekutor.',
+                    'updated_at' => $now,
+                ]);
+                DB::table('riwayat_status_pengaduan')->insert([
+                    'pengaduan_id' => (int) $task->pengaduan_id,
+                    'status' => 'menungguReviewKspi',
+                    'status_lama' => 'investigasiBerjalan',
+                    'oleh' => $oleh,
+                    'role' => $dbRole ?: 'eksekutor',
+                    'aksi' => 'Tugas investigasi diselesaikan oleh ' . $oleh,
+                    'keterangan' => $notes,
+                    'tanggal' => $now,
+                    'created_at' => $now,
+                ]);
+            }
+        });
+
+        return response()->json(['success' => true, 'message' => 'Status tugas berhasil diperbarui.']);
+    }
+
+    public function storeDokumen(Request $request)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat mengunggah dokumen.'], 403);
+        }
+
+        $request->validate([
+            'pegawai_id' => 'nullable|string|max:100',
+            'judul' => 'required|string|max:255',
+            'kategori' => 'required|string|max:100',
+            'file_url' => 'required|string',
+            'file_nama' => 'required|string|max:255',
+            'diunggah_oleh' => 'nullable|string|max:150',
+            'nomor' => 'nullable|string|max:150',
+            'tgl_terbit' => 'nullable|date',
+        ]);
+
+        $rawPegawaiId = trim((string) ($request->input('pegawai_id') ?? ''));
+        $targetPegawaiId = null;
+        if ($rawPegawaiId !== '') {
+            if (\Illuminate\Support\Str::isUuid($rawPegawaiId)) {
+                $targetPegawaiId = $rawPegawaiId;
+            } else {
+                $targetPegawaiId = DB::table('pegawai')->where('nik', $rawPegawaiId)->value('id');
+                if (empty($targetPegawaiId)) {
+                    return response()->json(['success' => false, 'message' => 'Pegawai tujuan tidak ditemukan.'], 422);
+                }
+            }
+        }
+
+        $createdAt = $request->filled('tgl_terbit')
+            ? Carbon::parse((string) $request->input('tgl_terbit'))
+            : now();
+
+        $id = DB::table('dokumen_pegawai')->insertGetId([
+            'pegawai_id' => $targetPegawaiId,
+            'judul' => trim((string) $request->input('judul')),
+            'kategori' => trim((string) $request->input('kategori')),
+            'file_url' => (string) $request->input('file_url'),
+            'file_nama' => trim((string) $request->input('file_nama')),
+            'diunggah_oleh' => trim((string) ($request->input('diunggah_oleh') ?: ($authUser->name ?? 'Admin SDM'))),
+            'nomor' => $request->filled('nomor') ? trim((string) $request->input('nomor')) : null,
+            'created_at' => $createdAt,
+        ]);
+
+        $row = DB::table('dokumen_pegawai')->where('id', $id)->first();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Dokumen berhasil disimpan.',
+            'data' => $row,
+        ]);
+    }
+
+    public function deleteDokumen(Request $request, $id)
+    {
+        $authUser = $request->attributes->get('auth_user');
+        if (! $authUser) {
+            return response()->json(['success' => false, 'message' => 'Autentikasi gagal.'], 401);
+        }
+        if (! $this->isSdmOrAdmin($authUser)) {
+            return response()->json(['success' => false, 'message' => 'Akses ditolak: Hanya SDM/Admin yang dapat menghapus dokumen.'], 403);
+        }
+
+        $deleted = DB::table('dokumen_pegawai')->where('id', (int) $id)->delete();
+        if (! $deleted) {
+            return response()->json(['success' => false, 'message' => 'Dokumen tidak ditemukan.'], 404);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Dokumen berhasil dihapus.']);
     }
 }

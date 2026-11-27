@@ -843,7 +843,7 @@ class PengaduanController extends Controller
                         $nikList,
                         'Penugasan Investigasi Baru',
                         "Anda ditunjuk sebagai eksekutor investigasi pengaduan $id (" . ($pengaduan->nomor_pengaduan ?? '') . ').',
-                        ['type' => 'task', 'pengaduan_id' => (int) $id]
+                        ['type' => 'pengaduan', 'id' => (string) $id, 'pengaduan_id' => (int) $id, 'nomor' => $pengaduan->nomor_pengaduan ?? '']
                     );
                 } catch (\Throwable $e) {}
             }

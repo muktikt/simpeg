@@ -55,19 +55,7 @@ class ApiKeyAuth
             ], 401);
         }
 
-        // Fallback 1: Autentikasi via header X-NIK untuk request dari aplikasi mobile
-        $xNik = $request->header('X-NIK') ?: $request->header('X-Nik') ?: $request->header('x-nik');
-        if (! empty($xNik)) {
-            $pegawai = DB::table('pegawai')->where('nik', (string) $xNik)->first();
-            if ($pegawai) {
-                $request->attributes->set('auth_user', $pegawai);
-                $request->attributes->set('user_nik', (string) $pegawai->nik);
-                $request->attributes->set('user_id', (string) $pegawai->id);
-                return $next($request);
-            }
-        }
-
-        // Fallback 2: Pengumuman publik (GET /api/v1/pengumuman) dapat diakses umum oleh seluruh pegawai
+        // Fallback 1: Pengumuman publik (GET /api/v1/pengumuman) dapat diakses umum oleh seluruh pegawai
         if (($request->is('api/v1/pengumuman') || $request->is('pengumuman')) && $request->isMethod('GET')) {
             return $next($request);
         }
