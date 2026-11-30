@@ -668,8 +668,9 @@ class GajiProsesController extends Controller
             $absensiScore = is_numeric($pMeta['absensi'] ?? null) ? (float) $pMeta['absensi'] : 50;
         }
 
-        // Cek keterlambatan di tabel attendance
+        // Cek keterlambatan di tabel attendance (mendukung rincian jam keterlambatan SIMPEG Lama: 3%, 5%, 8%, 10%, 2%, 10%, -5%)
         $telat = 0;
+        $persenPenaltiTelat = 0.0;
         if ($dbPegId) {
             try {
                 $attRow = \Illuminate\Support\Facades\DB::table('attendance')
@@ -679,6 +680,20 @@ class GajiProsesController extends Controller
                     ->first();
                 if ($attRow) {
                     $telat = (int) ($attRow->telat ?? 0);
+                    $attMeta = AbsensiController::decodeBulanLabelMeta($attRow->bulan_label ?? null, $bulan, $tahun);
+                    if (! empty($attMeta['has_detail'])) {
+                        $persenPenaltiTelat = max(0.0,
+                            ($attMeta['telat_a'] * 0.03)
+                            + ($attMeta['telat_b'] * 0.05)
+                            + ($attMeta['telat_c'] * 0.08)
+                            + ($attMeta['telat_d'] * 0.10)
+                            + ($attMeta['pulang_cepat'] * 0.02)
+                            + ($attMeta['no_in_out'] * 0.10)
+                            - ($attMeta['apel_hari_besar'] * 0.05)
+                        );
+                    } else {
+                        $persenPenaltiTelat = ($telat * 0.03);
+                    }
                 }
             } catch (\Throwable $e) {}
         }
@@ -686,9 +701,6 @@ class GajiProsesController extends Controller
         // Rumus Simpeg Lama (proses_cek_gaji_satuan.php:804-844):
         // 1. Penalti Kehadiran (Alpha: 10%, Izin Ket: 5%, Izin Non Ket: 8%, Sakit Ket: 1%, Sakit Non Ket: 3%)
         $persenPenaltiKehadiran = ($alpha * 0.10) + ($izinKet * 0.05) + ($izinNonKet * 0.08) + ($sakitKet * 0.01) + ($sakitNonKet * 0.03);
-
-        // 2. Penalti Keterlambatan (Telat: 3% per kali)
-        $persenPenaltiTelat = ($telat * 0.03);
 
         // 3. Potongan Tunjangan Transportasi:
         $potTransport = (int) round($baseTransport * $persenPenaltiKehadiran);

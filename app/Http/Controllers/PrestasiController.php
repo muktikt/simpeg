@@ -33,7 +33,8 @@ class PrestasiController extends Controller
     protected function all(): array
     {
         try {
-            $rows = \Illuminate\Support\Facades\DB::table('prestasi')->orderByDesc('id')->get();
+            // Urutkan berdasarkan id ASC agar urutan baris sama persis dengan urutan di Excel kantor
+            $rows = \Illuminate\Support\Facades\DB::table('prestasi')->orderBy('id', 'asc')->get();
             return $rows->map(function ($r) {
                 $arr = (array) $r;
                 $decoded = null;
@@ -106,14 +107,37 @@ class PrestasiController extends Controller
         return $row;
     }
 
-    public function index()
+    public function index(Request $request)
     {
+        $bulanParam = $request->query('bulan');
+        $tahunParam = $request->query('tahun');
+        $bulan = $bulanParam !== null ? ($bulanParam === 'all' ? 'all' : (int) $bulanParam) : (int) now()->month;
+        $tahun = $tahunParam !== null ? (int) $tahunParam : (int) now()->year;
+
         $prestasi = collect($this->all())
             ->map(fn ($row) => $this->withCalculated($row))
-            ->sortByDesc('tanggal')
+            ->filter(function ($row) use ($bulan, $tahun) {
+                $tgl = $row['tanggal'] ?? '';
+                if (! $tgl || ! ($ts = strtotime($tgl))) {
+                    return true;
+                }
+                if ((int) date('Y', $ts) !== $tahun) {
+                    return false;
+                }
+                if ($bulan !== 'all' && (int) date('n', $ts) !== (int) $bulan) {
+                    return false;
+                }
+                return true;
+            })
+            ->sortBy('id')
             ->values();
 
-        return view('prestasi.index', compact('prestasi'));
+        return view('prestasi.index', [
+            'prestasi' => $prestasi,
+            'bulan' => $bulan,
+            'tahun' => $tahun,
+            'bulanList' => AbsensiController::BULAN,
+        ]);
     }
 
     /**
@@ -328,16 +352,36 @@ class PrestasiController extends Controller
         return redirect()->route('prestasi.index')->with('success', 'Data prestasi berhasil dihapus.');
     }
 
-    public function destroyAll()
+    public function destroyAll(Request $request)
     {
+        $bulan = $request->input('bulan');
+        $tahun = $request->input('tahun');
+
         $deletedCount = 0;
         try {
-            $rows = \Illuminate\Support\Facades\DB::table('prestasi')->get();
+            $query = \Illuminate\Support\Facades\DB::table('prestasi');
+            if ($bulan && $bulan !== 'all' && $tahun) {
+                $prefix = sprintf('%04d-%02d', (int) $tahun, (int) $bulan);
+                $monthPadded = str_pad((int) $bulan, 2, '0', STR_PAD_LEFT);
+                $bInt = (int) $bulan;
+                $tInt = (int) $tahun;
+                $query->where(function ($q) use ($prefix, $tInt, $bInt, $monthPadded) {
+                    $q->where('tanggal', 'like', "$prefix%")
+                      ->orWhere('tanggal', 'like', "%$tInt-$monthPadded-%")
+                      ->orWhere('tanggal', 'like', "%$tInt-$bInt-%");
+                });
+            } elseif ($tahun) {
+                $query->where('tanggal', 'like', ((int) $tahun) . '%');
+            }
+
+            $rows = $query->get();
             $deletedCount = $rows->count();
-            \Illuminate\Support\Facades\DB::table('prestasi')->delete();
-            foreach ($rows as $row) {
-                if (! empty($row->pegawai_id)) {
-                    static::syncPrestasiLemburToTables($row->pegawai_id, 0, 0, $row->tanggal ?? now()->toDateString());
+            if ($deletedCount > 0) {
+                \Illuminate\Support\Facades\DB::table('prestasi')->whereIn('id', $rows->pluck('id')->all())->delete();
+                foreach ($rows as $row) {
+                    if (! empty($row->pegawai_id)) {
+                        static::syncPrestasiLemburToTables($row->pegawai_id, 0, 0, $row->tanggal ?? now()->toDateString());
+                    }
                 }
             }
         } catch (\Throwable $e) {
@@ -348,7 +392,15 @@ class PrestasiController extends Controller
         \Illuminate\Support\Facades\Cache::forget('pegawai_master_cache');
         \Illuminate\Support\Facades\Cache::forget('simpeg_dashboard_stats');
 
-        return redirect()->route('prestasi.index')->with('success', "{$deletedCount} data prestasi berhasil dihapus semuanya.");
+        $params = [];
+        if ($bulan) {
+            $params['bulan'] = $bulan;
+        }
+        if ($tahun) {
+            $params['tahun'] = $tahun;
+        }
+
+        return redirect()->route('prestasi.index', $params)->with('success', "{$deletedCount} data prestasi berhasil dihapus semuanya.");
     }
 
     public static function syncPrestasiLemburToTables(string $dbPegId, float $jamLembur, int $nominalLembur, string $tanggal): void
@@ -481,37 +533,16 @@ class PrestasiController extends Controller
     }
 
     /**
-     * Impor Data Prestasi dari File Excel (.xlsx / .csv).
+     * Helper publik untuk mengimpor baris-baris tabel Prestasi.
      */
-    public function importExcel(Request $request)
+    public function importRowsArray(array $rows, int $bulan, int $tahun, string $mode = 'update'): array
     {
-        @ini_set('max_execution_time', '0');
-        @ini_set('memory_limit', '512M');
-        @set_time_limit(0);
-
-        $request->validate([
-            'file_excel' => 'required|file|max:10240',
-            'bulan'      => 'required|integer|between:1,12',
-            'tahun'      => 'required|integer|min:2020|max:2100',
-            'mode'       => 'nullable|in:update,skip',
-        ]);
-
-        $bulan = (int) $request->input('bulan');
-        $tahun = (int) $request->input('tahun');
-        $mode = $request->input('mode', 'update');
         $prefix = sprintf('%04d-%02d', $tahun, $bulan);
         $monthPadded = str_pad($bulan, 2, '0', STR_PAD_LEFT);
-        $bulanNama = AbsensiController::BULAN[$bulan] ?? "Bulan {$bulan}";
-        $fullBulanLabel = "{$bulanNama} {$tahun}";
-
-        $rows = $this->readUploadedRows($request->file('file_excel'), 'prestasi');
-        if (empty($rows)) {
-            return back()->with('error', 'Gagal membaca isi file atau file kosong. Pastikan format sesuai template.');
-        }
 
         $headerMap = $this->extractHeaderMap($rows, ['karya', 'absensi', 'jam_lembur', 'jam_lebur', 'alpha', 'a']);
         if (! $headerMap || ! isset($headerMap['nik'])) {
-            return back()->with('error', 'Header kolom NIK tidak ditemukan dalam file. Gunakan template yang disediakan.');
+            return ['imported' => 0, 'updated' => 0, 'found' => false];
         }
 
         $colNik = $headerMap['nik'];
@@ -529,9 +560,12 @@ class PrestasiController extends Controller
         $colCuti = $this->findHeaderCol($headerMap, ['cuti']);
         $colKetCuti = $this->findHeaderCol($headerMap, ['keterangan_cuti', 'ket_cuti', 'alasan_cuti']);
 
+        if ($colKarya === null && $colAbsensi === null && $colJamLembur === null) {
+            return ['imported' => 0, 'updated' => 0, 'found' => false];
+        }
+
         $pegawaiDbMap = \Illuminate\Support\Facades\DB::table('pegawai')->pluck('id', 'nik')->all();
 
-        // Ambil data prestasi yang sudah ada di bulan & tahun ini
         $existingRows = \Illuminate\Support\Facades\DB::table('prestasi')
             ->where(function ($q) use ($prefix, $tahun, $bulan, $monthPadded) {
                 $q->where('tanggal', 'like', "$prefix%")
@@ -557,26 +591,28 @@ class PrestasiController extends Controller
                 continue;
             }
 
-            $tglVal = $colTanggal !== null ? trim((string)($r[$colTanggal] ?? '')) : '';
-            if (empty($tglVal) || !strtotime($tglVal)) {
+            $tglVal = $colTanggal !== null ? trim((string) ($r[$colTanggal] ?? '')) : '';
+            if (empty($tglVal) || ! strtotime($tglVal)) {
                 $tglVal = sprintf('%04d-%02d-01', $tahun, $bulan);
             } else {
                 $tglVal = date('Y-m-d', strtotime($tglVal));
             }
 
-            $karya = $colKarya !== null ? trim((string)($r[$colKarya] ?? '40')) : '40';
+            $karya = $colKarya !== null ? trim((string) ($r[$colKarya] ?? '40')) : '40';
             if ($karya === '') {
                 $karya = '0';
             }
-            $absensi = $colAbsensi !== null ? trim((string)($r[$colAbsensi] ?? '60')) : '60';
+            $absensi = $colAbsensi !== null ? trim((string) ($r[$colAbsensi] ?? '60')) : '60';
             if ($absensi === '') {
                 $absensi = '0';
             }
 
-            $rawJam = $colJamLembur !== null ? str_replace(',', '.', trim((string)($r[$colJamLembur] ?? '0'))) : '0';
+            $rawJam = $colJamLembur !== null ? str_replace(',', '.', trim((string) ($r[$colJamLembur] ?? '0'))) : '0';
             $jamLembur = (float) preg_replace('/[^0-9.]/', '', $rawJam);
             $nominalLembur = (int) round($jamLembur * self::RATE_LEMBUR_PER_JAM);
-            if ($nominalLembur === 0 && $colTotalLembur !== null) {
+
+            // Jika kolom TOTAL UANG LEMBUR diisi nominal Rupiah di Excel, gunakan nominal tersebut
+            if ($colTotalLembur !== null) {
                 $rawNom = preg_replace('/[^0-9]/', '', (string) ($r[$colTotalLembur] ?? '0'));
                 if ($rawNom !== '' && (int) $rawNom > 0) {
                     $nominalLembur = (int) $rawNom;
@@ -586,20 +622,20 @@ class PrestasiController extends Controller
                 }
             }
 
-            $alpha = $colAlpha !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colAlpha] ?? '0')) : 0;
-            $izinKet = $colIzinKet !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colIzinKet] ?? '0')) : 0;
-            $izinNonKet = $colIzinNonKet !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colIzinNonKet] ?? '0')) : 0;
-            $sakitKet = $colSakitKet !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colSakitKet] ?? '0')) : 0;
-            $sakitNonKet = $colSakitNonKet !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colSakitNonKet] ?? '0')) : 0;
-            $dinasLuar = $colDinasLuar !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colDinasLuar] ?? '0')) : 0;
-            $cuti = $colCuti !== null ? (int) preg_replace('/[^0-9]/', '', (string)($r[$colCuti] ?? '0')) : 0;
-            $alasanCuti = $colKetCuti !== null ? trim((string)($r[$colKetCuti] ?? '-')) : '-';
+            $alpha = $colAlpha !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colAlpha] ?? '0')) : 0;
+            $izinKet = $colIzinKet !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colIzinKet] ?? '0')) : 0;
+            $izinNonKet = $colIzinNonKet !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colIzinNonKet] ?? '0')) : 0;
+            $sakitKet = $colSakitKet !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colSakitKet] ?? '0')) : 0;
+            $sakitNonKet = $colSakitNonKet !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colSakitNonKet] ?? '0')) : 0;
+            $dinasLuar = $colDinasLuar !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colDinasLuar] ?? '0')) : 0;
+            $cuti = $colCuti !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colCuti] ?? '0')) : 0;
+            $alasanCuti = $colKetCuti !== null ? trim((string) ($r[$colKetCuti] ?? '-')) : '-';
             if ($alasanCuti === '' || $alasanCuti === '0') {
                 $alasanCuti = '-';
             }
 
             $meta = [
-                'desc' => "Karya: {$karya}, Absensi: {$absensi}" . ($jamLembur > 0 ? ", Lembur: {$jamLembur} jam (Rp " . number_format($nominalLembur, 0, ',', '.') . ")" : ''),
+                'desc' => "Karya: {$karya}, Absensi: {$absensi}" . (($jamLembur > 0 || $nominalLembur > 0) ? ", Lembur: {$jamLembur} jam (Rp " . number_format($nominalLembur, 0, ',', '.') . ")" : ''),
                 'karya' => $karya,
                 'absensi' => $absensi,
                 'jam_lembur' => $jamLembur,
@@ -640,16 +676,70 @@ class PrestasiController extends Controller
                 $importedCount++;
             }
 
-            // Sinkronisasi otomatis lembur ke tabel lembur & payroll
             static::syncPrestasiLemburToTables($dbPegId, $jamLembur, $nominalLembur, $tglVal);
+        }
+
+        return ['imported' => $importedCount, 'updated' => $updatedCount, 'found' => true];
+    }
+
+    /**
+     * Impor Data Prestasi dari File Excel (.xlsx / .csv).
+     * Jika di dalam file Excel yang sama juga terdapat sheet/tabel ABSENSI, otomatis ikut disinkronkan!
+     */
+    public function importExcel(Request $request)
+    {
+        @ini_set('max_execution_time', '0');
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(0);
+
+        $request->validate([
+            'file_excel' => 'required|file|max:10240',
+            'bulan'      => 'required|integer|between:1,12',
+            'tahun'      => 'required|integer|min:2020|max:2100',
+            'mode'       => 'nullable|in:update,skip',
+        ]);
+
+        $bulan = (int) $request->input('bulan');
+        $tahun = (int) $request->input('tahun');
+        $mode = $request->input('mode', 'update');
+        $bulanNama = AbsensiController::BULAN[$bulan] ?? "Bulan {$bulan}";
+        $fullBulanLabel = "{$bulanNama} {$tahun}";
+
+        $uploadedFile = $request->file('file_excel');
+        $rows = $this->readUploadedRows($uploadedFile, 'prestasi');
+        if (empty($rows)) {
+            return back()->with('error', 'Gagal membaca isi file atau file kosong. Pastikan format sesuai template.');
+        }
+
+        $resPres = $this->importRowsArray($rows, $bulan, $tahun, $mode);
+        if (! $resPres['found']) {
+            $allRows = $this->readUploadedRows($uploadedFile, null);
+            $resPres = $this->importRowsArray($allRows, $bulan, $tahun, $mode);
+        }
+
+        if (! $resPres['found']) {
+            return back()->with('error', 'Header kolom NIK / Karya / Absensi tidak ditemukan dalam file.');
+        }
+
+        // Jika file yang diunggah juga memiliki Sheet 2 / tabel ABSENSI di bawahnya, impor otomatis ke SET Absensi!
+        $absenNote = '';
+        $absenRows = $this->readUploadedRows($uploadedFile, 'absensi');
+        if (empty($absenRows)) {
+            $absenRows = $this->readUploadedRows($uploadedFile, null);
+        }
+        if (! empty($absenRows)) {
+            $resAbsen = app(AbsensiController::class)->importRowsArray($absenRows, $bulan, $tahun, $mode);
+            if ($resAbsen['found'] && ($resAbsen['imported'] + $resAbsen['updated']) > 0) {
+                $absenNote = " (Sekaligus menyinkronkan {$resAbsen['imported']} data baru & {$resAbsen['updated']} pembaruan pada SET Absensi).";
+            }
         }
 
         \Illuminate\Support\Facades\Cache::forget('simpeg_all_pegawai_list');
         \Illuminate\Support\Facades\Cache::forget('pegawai_master_cache');
         \Illuminate\Support\Facades\Cache::forget('simpeg_dashboard_stats');
 
-        return redirect()->route('prestasi.index')
-            ->with('success', "Proses impor selesai! {$importedCount} data prestasi baru ditambahkan, {$updatedCount} diperbarui untuk periode {$fullBulanLabel}.");
+        return redirect()->route('prestasi.index', ['bulan' => $bulan, 'tahun' => $tahun])
+            ->with('success', "Proses impor selesai! {$resPres['imported']} data prestasi baru ditambahkan, {$resPres['updated']} diperbarui untuk periode {$fullBulanLabel}." . $absenNote);
     }
 
     protected function validateData(Request $request): array

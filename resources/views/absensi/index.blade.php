@@ -60,18 +60,21 @@
     @endif
 </div>
 
-<div class="table-card">
+<div class="table-card" style="overflow-x:auto;">
     <table class="data-table">
         <thead>
             <tr>
+                <th>No</th>
+                <th>Tgl. Rekap Absen</th>
                 <th>NIK</th>
-                <th>Nama</th>
-                <th>Unit Kerja</th>
-                <th>Hari Kerja</th>
-                <th>Hadir</th>
-                <th>Sakit</th>
-                <th>Izin</th>
-                <th>Alpha</th>
+                <th>Nama Pegawai</th>
+                <th style="text-align:center;" title="Terlambat 07.30 - 08.00 (Potongan 3%)">07.30 - 08.00</th>
+                <th style="text-align:center;" title="Terlambat 08.01 - 08.30 (Potongan 5%)">08.01 - 08.30</th>
+                <th style="text-align:center;" title="Terlambat 08.31 - 09.00 (Potongan 8%)">08.31 - 09.00</th>
+                <th style="text-align:center;" title="Terlambat > 09.00 (Potongan 10%)">&gt; 09.00</th>
+                <th style="text-align:center;" title="Pulang Sebelum 16.00 (Potongan 2%)">Pulang Sblm 16.00</th>
+                <th style="text-align:center;" title="Tidak Absen Masuk/Pulang (Potongan 10%)">No In - Out</th>
+                <th style="text-align:center;" title="Apel Hari Besar">Apel Hari Besar</th>
                 @if ($myRole === '1')
                     <th style="width:1%"></th>
                 @endif
@@ -80,14 +83,17 @@
         <tbody>
             @forelse ($absensi as $a)
                 <tr>
+                    <td>{{ $loop->iteration }}</td>
+                    <td>{{ formatTglIndo($a['tgl_rekap_absen'] ?? null) }}</td>
                     <td class="cell-nik">{{ $a['nik'] }}</td>
                     <td class="cell-name">{{ $a['nama'] }}</td>
-                    <td>{{ $a['unit_kerja'] }}</td>
-                    <td>{{ $a['hari_kerja'] }}</td>
-                    <td>{{ $a['hadir'] }}</td>
-                    <td>{{ $a['sakit'] }}</td>
-                    <td>{{ $a['izin'] }}</td>
-                    <td>{{ $a['alpha'] }}</td>
+                    <td style="text-align:center;">{{ $a['telat_a'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['telat_b'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['telat_c'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['telat_d'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['pulang_cepat'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['no_in_out'] ?? 0 }} hr</td>
+                    <td style="text-align:center;">{{ $a['apel_hari_besar'] ?? 0 }} hr</td>
                     @if ($myRole === '1')
                         <td>
                             <div class="row-actions">
@@ -105,7 +111,7 @@
                 </tr>
             @empty
                 <tr>
-                    <td colspan="9">
+                    <td colspan="12">
                         <div class="table-empty">Belum ada data absensi untuk {{ $bulanList[$bulan] }} {{ $tahun }}.</div>
                     </td>
                 </tr>
@@ -156,7 +162,7 @@
             <div style="margin-bottom:20px;">
                 <label style="display:block; font-size:13px; font-weight:600; color:#334155; margin-bottom:6px;">Pilih File Excel (.xlsx / .csv):</label>
                 <input type="file" name="file_excel" accept=".xlsx,.csv,.txt" required style="display:block; width:100%; padding:10px; border:2px dashed #CBD5E1; border-radius:10px; background:#F8FAFC; font-size:13px;">
-                <p style="font-size:11.5px; color:#64748B; margin-top:6px;">Format kolom template: NIK, Nama, Hari Kerja, Hadir, Sakit, Izin, Alpha, Keterangan.</p>
+                <p style="font-size:11.5px; color:#64748B; margin-top:6px;">Format kolom: NIK, Nama Peg, 07.30 - 08.00, 08.01 - 08.30, 08.31 - 09.00, &gt;09.00, Pulang Sblm 16.00, No In - Out.</p>
             </div>
 
             <div style="display:flex; justify-content:flex-end; gap:10px; padding-top:16px; border-top:1px solid #E2E8F0;">

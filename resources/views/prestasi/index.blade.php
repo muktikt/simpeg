@@ -11,13 +11,28 @@
 </div>
 
 <div class="toolbar">
-    <div class="search-box">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-        <input type="text" class="table-search-input" placeholder="Cari NIK, nama pegawai, karya...">
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+        <form method="GET" action="{{ route('prestasi.index') }}" style="display:flex; gap:10px;">
+            <select name="bulan" onchange="this.form.submit()" style="padding:9px 12px; border-radius:9px; border:1px solid var(--border); font-size:13px;">
+                <option value="all" @selected(($bulan ?? '') === 'all')>Semua Bulan</option>
+                @foreach (($bulanList ?? \App\Http\Controllers\AbsensiController::BULAN) as $val => $label)
+                    <option value="{{ $val }}" @selected((string) ($bulan ?? now()->month) === (string) $val)>{{ $label }}</option>
+                @endforeach
+            </select>
+            <select name="tahun" onchange="this.form.submit()" style="padding:9px 12px; border-radius:9px; border:1px solid var(--border); font-size:13px;">
+                @for ($y = now()->year; $y >= now()->year - 3; $y--)
+                    <option value="{{ $y }}" @selected((int) ($tahun ?? now()->year) === $y)>{{ $y }}</option>
+                @endfor
+            </select>
+        </form>
+        <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <input type="text" class="table-search-input" placeholder="Cari NIK, nama pegawai, karya...">
+        </div>
     </div>
     @if ($bisaKelola)
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <a href="{{ route('prestasi.template') }}" class="btn btn-outline" style="border-color:#10B981; color:#059669; font-weight:600;" title="Unduh template Excel dengan daftar pegawai aktif">
+            <a href="{{ route('prestasi.template', ['bulan' => ($bulan ?? now()->month) === 'all' ? now()->month : ($bulan ?? now()->month), 'tahun' => $tahun ?? now()->year]) }}" class="btn btn-outline" style="border-color:#10B981; color:#059669; font-weight:600;" title="Unduh template Excel dengan daftar pegawai aktif">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 Unduh Template
             </a>
@@ -30,9 +45,11 @@
                 Tambah Prestasi
             </a>
             @if ($prestasi->isNotEmpty())
-                <form action="{{ route('prestasi.destroy-all') }}" method="POST" onsubmit="return confirmSubmit(event, 'Yakin ingin menghapus SEMUA data prestasi ({{ $prestasi->count() }} data) sekaligus?', 'Hapus Semua Prestasi', 'danger', 'Ya, Hapus Semua');" style="margin:0;">
+                <form action="{{ route('prestasi.destroy-all') }}" method="POST" onsubmit="return confirmSubmit(event, 'Yakin ingin menghapus SEMUA data prestasi yang tampil ({{ $prestasi->count() }} data) sekaligus?', 'Hapus Semua Prestasi', 'danger', 'Ya, Hapus Semua');" style="margin:0;">
                     @csrf
                     @method('DELETE')
+                    <input type="hidden" name="bulan" value="{{ $bulan ?? 'all' }}">
+                    <input type="hidden" name="tahun" value="{{ $tahun ?? now()->year }}">
                     <button type="submit" class="btn btn-danger" style="font-weight:600;">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                         Hapus Semua

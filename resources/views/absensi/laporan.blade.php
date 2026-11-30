@@ -34,60 +34,82 @@
     </div>
 </div>
 
-<div class="stat-grid" style="grid-template-columns: repeat(5, 1fr);">
+<div class="stat-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
     <div class="stat-card">
         <div class="label">Total Pegawai</div>
         <div class="value">{{ $rekap['total_pegawai'] }}</div>
     </div>
     <div class="stat-card">
-        <div class="label">Total Hadir</div>
-        <div class="value">{{ $rekap['total_hadir'] }}</div>
+        <div class="label">07.30 - 08.00</div>
+        <div class="value">{{ $rekap['total_telat_a'] ?? 0 }}</div>
     </div>
     <div class="stat-card">
-        <div class="label">Total Sakit</div>
-        <div class="value">{{ $rekap['total_sakit'] }}</div>
+        <div class="label">08.01 - 08.30</div>
+        <div class="value">{{ $rekap['total_telat_b'] ?? 0 }}</div>
     </div>
     <div class="stat-card">
-        <div class="label">Total Izin</div>
-        <div class="value">{{ $rekap['total_izin'] }}</div>
+        <div class="label">08.31 - 09.00</div>
+        <div class="value">{{ $rekap['total_telat_c'] ?? 0 }}</div>
     </div>
     <div class="stat-card">
-        <div class="label">Total Alpha</div>
-        <div class="value">{{ $rekap['total_alpha'] }}</div>
+        <div class="label">&gt; 09.00</div>
+        <div class="value">{{ $rekap['total_telat_d'] ?? 0 }}</div>
+    </div>
+    <div class="stat-card">
+        <div class="label">No In - Out</div>
+        <div class="value">{{ $rekap['total_no_in_out'] ?? 0 }}</div>
     </div>
 </div>
 
-<div class="table-card">
+<div class="table-card" style="overflow-x:auto;">
     <table class="data-table">
         <thead>
             <tr>
+                <th>No</th>
                 <th>NIK</th>
                 <th>Nama</th>
                 <th>Unit Kerja</th>
-                <th>Hari Kerja</th>
-                <th>Hadir</th>
-                <th>Sakit</th>
-                <th>Izin</th>
-                <th>Alpha</th>
-                <th>Keterangan</th>
+                <th style="text-align:center;">07.30 - 08.00</th>
+                <th style="text-align:center;">08.01 - 08.30</th>
+                <th style="text-align:center;">08.31 - 09.00</th>
+                <th style="text-align:center;">&gt; 09.00</th>
+                <th style="text-align:center;" title="Pulang Sebelum 16.00">Pulang Sblm 16.00</th>
+                <th style="text-align:center;" title="No In - Out">No In - Out</th>
+                <th style="text-align:center;" title="Apel Hari Besar">AHB</th>
+                <th style="text-align:center;" title="Alpha">A</th>
+                <th style="text-align:center;" title="Izin Keterangan">I</th>
+                <th style="text-align:center;" title="Izin Tanpa Keterangan">ItK</th>
+                <th style="text-align:center;" title="Sakit Keterangan">S</th>
+                <th style="text-align:center;" title="Sakit Tanpa Keterangan">StD</th>
+                <th style="text-align:center;" title="Dinas Luar">DL</th>
+                <th style="text-align:center;">Cuti</th>
             </tr>
         </thead>
         <tbody>
             @forelse ($absensi as $a)
                 <tr>
+                    <td>{{ $loop->iteration }}</td>
                     <td class="cell-nik">{{ $a['nik'] }}</td>
                     <td class="cell-name">{{ $a['nama'] }}</td>
                     <td>{{ $a['unit_kerja'] }}</td>
-                    <td>{{ $a['hari_kerja'] }}</td>
-                    <td>{{ $a['hadir'] }}</td>
-                    <td>{{ $a['sakit'] }}</td>
-                    <td>{{ $a['izin'] }}</td>
-                    <td>{{ $a['alpha'] }}</td>
-                    <td>{{ $a['keterangan'] ?: '-' }}</td>
+                    <td style="text-align:center;">{{ $a['telat_a'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['telat_b'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['telat_c'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['telat_d'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['pulang_cepat'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['no_in_out'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['apel_hari_besar'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['alpha_pres'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['izin_ket'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['izin_non_ket'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['sakit_ket'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['sakit_non_ket'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['dinas_luar'] ?? 0 }}</td>
+                    <td style="text-align:center;">{{ $a['cuti'] ?? 0 }}</td>
                 </tr>
             @empty
                 <tr>
-                    <td colspan="9">
+                    <td colspan="18">
                         <div class="table-empty">Belum ada data absensi untuk {{ $bulanList[$bulan] }} {{ $tahun }}.</div>
                     </td>
                 </tr>
