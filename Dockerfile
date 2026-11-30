@@ -78,7 +78,9 @@ RUN printf '%s\n' \
     'pm.max_requests = 500' \
     > /usr/local/etc/php-fpm.d/zz-simpeg.conf
 
-# Konfigurasi Nginx (mendukung HTTPS reverse-proxy Traefik/Dokploy agar aset tidak Mixed Content)
+# Konfigurasi Nginx sesuai SOP Keamanan Server TDA:
+# 1. Tolak akses langsung via IP server / domain asing dengan HTTP 444
+# 2. Hanya proses subdomain resmi simpeg.pdamindramayu.co.id (serta akses internal container)
 RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     && printf '%s\n' \
     'map $http_x_forwarded_proto $fcgi_https {' \
@@ -86,13 +88,22 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '    https on;' \
     '}' \
     '' \
+    '# 1. Tolak akses langsung via IP server / domain asing' \
     'server {' \
     '    listen 8000 default_server;' \
     '    listen [::]:8000 default_server;' \
     '    server_name _;' \
+    '    return 444;' \
+    '}' \
+    '' \
+    '# 2. Blok Subdomain Resmi Aplikasi SIMPEG' \
+    'server {' \
+    '    listen 8000;' \
+    '    listen [::]:8000;' \
+    '    server_name simpeg.pdamindramayu.co.id simpeg localhost 127.0.0.1;' \
     '' \
     '    root /app/public;' \
-    '    index index.php;' \
+    '    index index.php index.html;' \
     '' \
     '    charset utf-8;' \
     '    client_max_body_size 50M;' \
@@ -105,6 +116,7 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '' \
     '    location / {' \
     '        try_files $uri $uri/ /index.php?$query_string;' \
+    '        gzip_static on;' \
     '    }' \
     '' \
     '    location = /favicon.ico { access_log off; log_not_found off; }' \
@@ -113,9 +125,13 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '    error_page 404 /index.php;' \
     '' \
     '    location ~ \.php$ {' \
+    '        try_files $uri =404;' \
+    '        fastcgi_split_path_info ^(.+\.php)(/.+)$;' \
     '        fastcgi_pass 127.0.0.1:9000;' \
-    '        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;' \
+    '        fastcgi_index index.php;' \
     '        include fastcgi_params;' \
+    '        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;' \
+    '        fastcgi_param PATH_INFO $fastcgi_path_info;' \
     '        fastcgi_param HTTPS $fcgi_https;' \
     '        fastcgi_read_timeout 300;' \
     '        fastcgi_buffers 16 16k;' \
@@ -163,8 +179,8 @@ RUN printf '%s\n' \
     'set -e' \
     '' \
     'PORT="${PORT:-8000}"' \
-    'sed -i "s/listen 8000 default_server;/listen ${PORT} default_server;/g" /etc/nginx/conf.d/simpeg.conf' \
-    'sed -i "s/listen \[::\]:8000 default_server;/listen [::]:${PORT} default_server;/g" /etc/nginx/conf.d/simpeg.conf' \
+    'sed -i "s/listen 8000/listen ${PORT}/g" /etc/nginx/conf.d/simpeg.conf' \
+    'sed -i "s/listen \[::\]:8000/listen [::]:${PORT}/g" /etc/nginx/conf.d/simpeg.conf' \
     '' \
     'mkdir -p /app/storage/app/public /app/storage/framework/cache/data /app/storage/framework/sessions /app/storage/framework/views /app/storage/logs /app/bootstrap/cache' \
     'chown -R www-data:www-data /app/storage /app/bootstrap/cache' \
