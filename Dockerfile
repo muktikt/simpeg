@@ -90,16 +90,16 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '' \
     '# 1. Tolak akses langsung via IP server / domain asing' \
     'server {' \
-    '    listen 8000 default_server;' \
-    '    listen [::]:8000 default_server;' \
+    '    listen __PORT__ default_server;' \
+    '    listen [::]:__PORT__ default_server;' \
     '    server_name _;' \
     '    return 444;' \
     '}' \
     '' \
     '# 2. Blok Subdomain Resmi Aplikasi SIMPEG' \
     'server {' \
-    '    listen 8000;' \
-    '    listen [::]:8000;' \
+    '    listen __PORT__;' \
+    '    listen [::]:__PORT__;' \
     '    server_name simpeg.pdamindramayu.co.id simpeg localhost 127.0.0.1;' \
     '' \
     '    root /app/public;' \
@@ -133,6 +133,9 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;' \
     '        fastcgi_param PATH_INFO $fastcgi_path_info;' \
     '        fastcgi_param HTTPS $fcgi_https;' \
+    '        fastcgi_param HTTP_X_FORWARDED_PROTO $http_x_forwarded_proto;' \
+    '        fastcgi_param HTTP_X_FORWARDED_FOR $proxy_add_x_forwarded_for;' \
+    '        fastcgi_param HTTP_X_FORWARDED_HOST $host;' \
     '        fastcgi_read_timeout 300;' \
     '        fastcgi_buffers 16 16k;' \
     '        fastcgi_buffer_size 32k;' \
@@ -142,7 +145,7 @@ RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
     '        deny all;' \
     '    }' \
     '}' \
-    > /etc/nginx/conf.d/simpeg.conf
+    > /etc/nginx/simpeg.conf.template
 
 WORKDIR /app
 
@@ -179,23 +182,26 @@ RUN printf '%s\n' \
     'set -e' \
     '' \
     'PORT="${PORT:-8000}"' \
-    'sed -i "s/listen 8000/listen ${PORT}/g" /etc/nginx/conf.d/simpeg.conf' \
-    'sed -i "s/listen \[::\]:8000/listen [::]:${PORT}/g" /etc/nginx/conf.d/simpeg.conf' \
+    'sed "s/__PORT__/${PORT}/g" /etc/nginx/simpeg.conf.template > /etc/nginx/conf.d/simpeg.conf' \
     '' \
     'mkdir -p /app/storage/app/public /app/storage/framework/cache/data /app/storage/framework/sessions /app/storage/framework/views /app/storage/logs /app/bootstrap/cache' \
-    'chown -R www-data:www-data /app/storage /app/bootstrap/cache' \
-    'chmod -R ug+rwx /app/storage /app/bootstrap/cache' \
     '' \
     'if [ ! -L /app/public/storage ]; then' \
-    '    php artisan storage:link --force >/dev/null 2>&1 || true' \
+    '    php artisan storage:link --force || true' \
     'fi' \
     '' \
     'if [ "${APP_ENV}" = "production" ] && [ -n "${APP_KEY}" ]; then' \
-    '    php artisan config:cache >/dev/null 2>&1 || true' \
-    '    php artisan view:cache >/dev/null 2>&1 || true' \
+    '    php artisan config:clear' \
+    '    php artisan config:cache' \
+    '    php artisan view:cache' \
     'fi' \
     '' \
+    'chown -R www-data:www-data /app/storage /app/bootstrap/cache' \
+    'chmod -R ug+rwx /app/storage /app/bootstrap/cache' \
+    '' \
+    'nginx -t' \
     'php-fpm -D' \
+    'echo "Starting Nginx on port ${PORT}..."' \
     'exec nginx -g "daemon off;"' \
     > /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh

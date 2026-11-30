@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: simpeg
     restart: unless-stopped
-    # TANPA 'ports:' sesuai SOP Keamanan Server TDA (akses hanya via Traefik Subdomain)
+    # Tanpa 'ports:' sesuai SOP Keamanan Server TDA (akses hanya via Traefik)
     env_file:
       - path: ./.env
         required: false
@@ -13,13 +13,12 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - dokploy-network
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=dokploy-network"
-      - "traefik.http.routers.simpeg-app.rule=Host(`simpeg.pdamindramayu.co.id`)"
-      - "traefik.http.routers.simpeg-app.entrypoints=websecure"
-      - "traefik.http.routers.simpeg-app.tls.certresolver=letsencrypt"
-      - "traefik.http.services.simpeg-app.loadbalancer.server.port=8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H 'Host: simpeg.pdamindramayu.co.id' http://127.0.0.1:8000/up >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 networks:
   dokploy-network:
