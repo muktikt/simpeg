@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
@@ -697,5 +698,88 @@ class AuditSecurityHardeningTest extends TestCase
 
         $this->assertSame('Selesai', DB::table('tasks')->where('id', $taskId)->value('status'));
         $this->assertSame('menungguReviewKspi', DB::table('pengaduan_pegawai')->where('id', $pgdId)->value('status'));
+    }
+
+    public function test_reverse_proxy_headers_generate_https_storage_urls(): void
+    {
+        DB::table('pengumuman')->insert([
+            'judul' => 'Pengumuman HTTPS Dokploy',
+            'isi' => 'Verifikasi URL lampiran lewat reverse proxy.',
+            'prioritas' => false,
+            'disematkan' => false,
+            'aktif' => true,
+            'lampiran_url' => '/storage/pengumuman/banner.png',
+            'lampiran_nama' => 'banner.png',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $token = $this->makeJwt($this->pegawaiId, '1711179');
+
+        $response = $this->withToken($token)
+            ->withHeaders([
+                'X-Forwarded-Proto' => 'https',
+                'X-Forwarded-Host' => 'simpeg.pdamindramayu.co.id',
+                'X-Forwarded-Port' => '443',
+            ])
+            ->getJson('/api/v1/pengumuman')
+            ->assertStatus(200);
+
+        $item = collect($response->json('data'))->firstWhere('judul', 'Pengumuman HTTPS Dokploy');
+        $this->assertNotNull($item);
+        $this->assertSame(
+            'https://simpeg.pdamindramayu.co.id/api/v1/storage/pengumuman/banner.png',
+            $item['lampiran_url'] ?? null
+        );
+    }
+
+    public function test_login_validates_turnstile_token_with_secret_key(): void
+    {
+        config([
+            'services.turnstile.secret_key' => 'test-turnstile-secret',
+            'app.key' => 'base64:' . base64_encode('simpeg-audit-test-secret-32-bytes!'),
+        ]);
+
+        Http::fake([
+            'https://challenges.cloudflare.com/turnstile/v0/siteverify' => function ($request) {
+                $token = $request['response'] ?? '';
+                return Http::response([
+                    'success' => $token === 'valid-cf-token',
+                ], 200);
+            },
+        ]);
+
+        // 1. Token Turnstile tidak valid ditolak 422
+        $this->postJson('/api/v1/login', [
+            'nik' => '1711179',
+            'password' => 'Rahasia123',
+            'captcha_token' => 'invalid-cf-token',
+        ])->assertStatus(422);
+
+        // 2. Token Turnstile valid diterima dan mengirim secret + response ke Cloudflare
+        $this->postJson('/api/v1/login', [
+            'nik' => '1711179',
+            'password' => 'Rahasia123',
+            'captcha_token' => 'valid-cf-token',
+        ])->assertStatus(200)
+          ->assertJsonPath('success', true);
+
+        Http::assertSent(function ($request) {
+            return $request->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+                && ($request['secret'] ?? '') === 'test-turnstile-secret'
+                && ($request['response'] ?? '') === 'valid-cf-token';
+        });
+
+        // 3. Pada environment production, token kosong wajib ditolak 422
+        $originalEnv = app()->environment();
+        app()->instance('env', 'production');
+        try {
+            $this->postJson('/api/v1/login', [
+                'nik' => '1711179',
+                'password' => 'Rahasia123',
+            ])->assertStatus(422);
+        } finally {
+            app()->instance('env', $originalEnv);
+        }
     }
 }

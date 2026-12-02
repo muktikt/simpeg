@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\PejabatTtdController;
 use App\Services\OneSignalService;
+use App\Services\TurnstileService;
 use App\Support\PgArrayHelper;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -111,6 +112,22 @@ class ApiPegawaiController extends Controller
                 'success' => false,
                 'message' => 'Terlalu banyak percobaan login gagal. Silakan coba lagi dalam 5 menit.',
             ], 429);
+        }
+
+        // Validasi Cloudflare Turnstile (wajib di production jika TURNSTILE_SECRET_KEY diset, atau bila token dikirim)
+        $turnstileSecret = config('services.turnstile.secret_key');
+        $turnstileToken = $request->input('captcha_token') ?? $request->input('cf-turnstile-response');
+        if (! empty($turnstileSecret) && (app()->environment('production') || ! empty($turnstileToken))) {
+            $turnstileResult = TurnstileService::verify(
+                is_string($turnstileToken) ? $turnstileToken : null,
+                $request->ip()
+            );
+            if (! ($turnstileResult['success'] ?? false)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $turnstileResult['message'] ?? 'Verifikasi Cloudflare Turnstile tidak valid.',
+                ], 422);
+            }
         }
 
         $pegawai = DB::table('pegawai')->where('nik', $nik)->first();
