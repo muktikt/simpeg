@@ -253,6 +253,9 @@ class AbsensiController extends Controller
                     'apel_hari_besar' => $validated['apel_hari_besar'] ?? 0,
                 ]);
 
+                $hadirCount = max(0, $hariKerja - $noInOut);
+                $bulanLabel = self::BULAN[(int) $validated['bulan']] ?? ('Bulan ' . (int) $validated['bulan']);
+
                 $existing = \Illuminate\Support\Facades\DB::table('attendance')
                     ->where('pegawai_id', $dbPegId)
                     ->where('bulan', (int) $validated['bulan'])
@@ -262,7 +265,7 @@ class AbsensiController extends Controller
                 if ($existing) {
                     \Illuminate\Support\Facades\DB::table('attendance')->where('id', $existing->id)->update([
                         'bulan_label' => $encodedMeta,
-                        'hadir' => max(0, $hariKerja - $noInOut),
+                        'hadir' => $hadirCount,
                         'telat' => $totalTelat,
                         'izin' => 0,
                     ]);
@@ -272,11 +275,21 @@ class AbsensiController extends Controller
                         'tahun' => (int) $validated['tahun'],
                         'bulan' => (int) $validated['bulan'],
                         'bulan_label' => $encodedMeta,
-                        'hadir' => max(0, $hariKerja - $noInOut),
+                        'hadir' => $hadirCount,
                         'telat' => $totalTelat,
                         'izin' => 0,
                         'created_at' => now(),
                     ]);
+                }
+
+                $targetNik = $pegawai['nik'] ?? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $dbPegId)->value('nik');
+                if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $targetNik,
+                        'Rekap Absensi Dicatat',
+                        "Rekap absensi periode {$bulanLabel} {$validated['tahun']} (Hadir: {$hadirCount} hari) telah dicatat oleh SDM.",
+                        ['type' => 'absensi', 'bulan' => "{$bulanLabel} {$validated['tahun']}"]
+                    );
                 }
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('DB insert attendance failed: ' . $e->getMessage());
@@ -342,6 +355,17 @@ class AbsensiController extends Controller
                 'hadir' => max(0, $hariKerja - $noInOut),
                 'telat' => $totalTelat,
             ]);
+
+            $resolvedPegId = $dbPegId ?: \Illuminate\Support\Facades\DB::table('attendance')->where('id', $id)->value('pegawai_id');
+            $targetNik = $pegawai['nik'] ?? ($resolvedPegId ? \Illuminate\Support\Facades\DB::table('pegawai')->where('id', $resolvedPegId)->value('nik') : null);
+            if ($targetNik && class_exists(\App\Services\OneSignalService::class)) {
+                \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                    $targetNik,
+                    'Rekap Absensi Diperbarui',
+                    "Rekap absensi periode {$bulanLabel} {$validated['tahun']} (Hadir: {$validated['hadir']} hari) telah diperbarui oleh SDM.",
+                    ['type' => 'absensi', 'bulan' => "{$bulanLabel} {$validated['tahun']}"]
+                );
+            }
         } catch (\Throwable $e) {}
 
         return redirect()->route('absensi.index', ['bulan' => $validated['bulan'], 'tahun' => $validated['tahun']])

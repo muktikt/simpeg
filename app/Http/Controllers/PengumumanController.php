@@ -198,8 +198,9 @@ class PengumumanController extends Controller
         if ($request->hasFile('lampiran')) {
             $file = $request->file('lampiran');
             $lampiranNama = $file->getClientOriginalName();
+            Storage::disk('public')->makeDirectory('pengumuman');
             $path = $file->store('pengumuman', 'public');
-            $lampiranUrl = Storage::url($path);
+            $lampiranUrl = '/storage/' . ltrim($path, '/');
         }
 
         $terbitPada = !empty($validated['terbit_pada']) 
@@ -297,8 +298,9 @@ class PengumumanController extends Controller
         if ($request->hasFile('lampiran')) {
             $file = $request->file('lampiran');
             $lampiranNama = $file->getClientOriginalName();
+            Storage::disk('public')->makeDirectory('pengumuman');
             $path = $file->store('pengumuman', 'public');
-            $lampiranUrl = Storage::url($path);
+            $lampiranUrl = '/storage/' . ltrim($path, '/');
         } elseif ($request->boolean('hapus_lampiran')) {
             $lampiranUrl = null;
             $lampiranNama = null;
@@ -325,6 +327,22 @@ class PengumumanController extends Controller
                 'lampiran_nama' => $lampiranNama,
                 'updated_at' => now(),
             ]);
+
+            $isNowActive = $request->boolean('aktif', false);
+            $readyToPublish = empty($terbitPada) || Carbon::parse($terbitPada)->lessThanOrEqualTo(now());
+            $notExpired = empty($kedaluwarsaPada) || Carbon::parse($kedaluwarsaPada)->greaterThan(now());
+            if (! $row->aktif && $isNowActive && $readyToPublish && $notExpired && class_exists(\App\Services\OneSignalService::class)) {
+                try {
+                    \App\Services\OneSignalService::kirimPengumuman(
+                        $validated['judul'],
+                        $validated['isi'],
+                        $targetRoles,
+                        ['pengumuman_id' => $id]
+                    );
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('OneSignal push pengumuman update failed: ' . $e->getMessage());
+                }
+            }
 
             return redirect()->route('pengumuman.index')->with('success', 'Pengumuman "' . $validated['judul'] . '" berhasil diperbarui.');
         } catch (\Throwable $e) {
@@ -358,6 +376,21 @@ class PengumumanController extends Controller
             'aktif' => ! $row->aktif,
             'updated_at' => now(),
         ]);
+
+        $terbitPada = !empty($row->terbit_pada) ? Carbon::parse($row->terbit_pada) : null;
+        if (! $row->aktif && ($terbitPada === null || $now->greaterThanOrEqualTo($terbitPada)) && class_exists(\App\Services\OneSignalService::class)) {
+            try {
+                $targetRoles = $this->parsePgArray($row->target_roles ?? null);
+                \App\Services\OneSignalService::kirimPengumuman(
+                    (string) $row->judul,
+                    (string) ($row->isi ?? ''),
+                    $targetRoles,
+                    ['pengumuman_id' => $id]
+                );
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('OneSignal push pengumuman toggle failed: ' . $e->getMessage());
+            }
+        }
 
         $statusStr = ! $row->aktif ? 'diaktifkan / diterbitkan' : 'dinonaktifkan';
         return back()->with('success', "Pengumuman berhasil $statusStr.");

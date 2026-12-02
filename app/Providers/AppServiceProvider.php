@@ -23,8 +23,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        // Paksa semua URL asset (CSS/JS/Vite) menggunakan HTTPS sesuai SOP Traefik TDA
-        if ($this->app->environment('production') || ! in_array(request()->getHost(), ['127.0.0.1', 'localhost'], true)) {
+        // Paksa HTTPS di production, APP_URL HTTPS, atau host non-lokal (Traefik Dokploy)
+        if ($this->app->environment('production')
+            || str_starts_with((string) config('app.url'), 'https://')
+            || ! in_array(request()->getHost(), ['127.0.0.1', 'localhost'], true)) {
             URL::forceScheme('https');
         }
 

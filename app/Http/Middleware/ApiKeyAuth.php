@@ -55,7 +55,12 @@ class ApiKeyAuth
             ], 401);
         }
 
-        // Pengecekan alternatif server-to-server via header X-API-KEY (hanya jika disetel dan tidak kosong)
+        // Fallback 1: Pengumuman publik (GET /api/v1/pengumuman) dapat diakses umum oleh seluruh pegawai
+        if (($request->is('api/v1/pengumuman') || $request->is('pengumuman')) && $request->isMethod('GET')) {
+            return $next($request);
+        }
+
+        // Fallback 3: Pengecekan alternatif server-to-server via header X-API-KEY (hanya jika disetel dan tidak kosong)
         $expectedKey = config('services.simpeg.api_key');
         $givenKey = $request->header('X-API-KEY');
 
@@ -70,7 +75,7 @@ class ApiKeyAuth
 
         return response()->json([
             'success' => false,
-            'message' => 'Autentikasi gagal: Bearer token wajib disertakan untuk mengakses endpoint ini.',
+            'message' => 'Autentikasi gagal: Bearer token atau NIK wajib disertakan untuk mengakses endpoint ini.',
         ], 401);
     }
 

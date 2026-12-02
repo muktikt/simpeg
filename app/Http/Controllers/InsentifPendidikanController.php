@@ -283,6 +283,19 @@ class InsentifPendidikanController extends Controller
                 'created_at' => now(),
             ]));
 
+            try {
+                if (class_exists(\App\Services\OneSignalService::class)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $nik,
+                        'Insentif Diterbitkan',
+                        "Slip insentif periode {$periode} telah diterbitkan. Silakan cek rinciannya di menu Insentif.",
+                        ['type' => 'insentif', 'id' => (string) $insertedId, 'periode' => $periode]
+                    );
+                }
+            } catch (\Throwable $e) {
+                Log::warning('OneSignal push insentif failed: ' . $e->getMessage());
+            }
+
             return redirect()->route('insentif-pendidikan.show', $insertedId)
                 ->with('success', 'Data Insentif Pendidikan berhasil disimpan dan slip siap dicetak.');
         } catch (\Throwable $e) {

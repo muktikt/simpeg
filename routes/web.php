@@ -41,6 +41,10 @@ Route::get('/login', [LoginController::class, 'showLoginForm']);
 Route::post('/login', [LoginController::class, 'login'])->middleware('throttle:5,1')->name('login.attempt');
 Route::match(['get', 'post'], '/logout', [LoginController::class, 'logout'])->name('logout');
 
+// Public Storage Assets dengan header CORS lengkap untuk Flutter Web / Mobile
+Route::match(['get', 'options'], '/storage/{path}', [\App\Http\Controllers\Api\ApiPegawaiController::class, 'serveStorageFile'])->where('path', '.*');
+Route::match(['get', 'options'], '/api/v1/storage/{path}', [\App\Http\Controllers\Api\ApiPegawaiController::class, 'serveStorageFile'])->where('path', '.*');
+
 Route::middleware(['simpeg.auth'])->group(function () {
     Route::get('/beranda', [DashboardController::class, 'index'])->middleware(['simpeg.auth:1,2,7,kspi,kadiv'])->name('dashboard');
     Route::get('/dashboard', fn () => redirect()->route('dashboard'));

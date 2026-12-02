@@ -332,6 +332,10 @@
             background: #f8fafc;
             page-break-inside: avoid;
         }
+        .attach-card-wide {
+            grid-column: 1 / -1;
+            page-break-inside: auto;
+        }
         .attach-thumb {
             width: 100%;
             max-height: 180px;
@@ -341,6 +345,38 @@
             border-radius: 4px;
             margin-top: 6px;
             display: block;
+        }
+        .attach-pdf-frame {
+            width: 100%;
+            height: 520px;
+            border: 1px solid #cbd5e1;
+            border-radius: 4px;
+            background: #ffffff;
+            margin-top: 8px;
+            display: block;
+        }
+        .attach-doc-content {
+            margin-top: 8px;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-left: 3px solid #0d2c6e;
+            border-radius: 4px;
+            padding: 8px 10px;
+            font-size: 9pt;
+            line-height: 1.45;
+            color: #1e293b;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 380px;
+            overflow-y: auto;
+            font-family: 'Plus Jakarta Sans', Arial, sans-serif;
+        }
+        .attach-media-el {
+            width: 100%;
+            max-height: 300px;
+            margin-top: 8px;
+            border-radius: 4px;
+            background: #0f172a;
         }
 
         /* Signature Section */
@@ -401,6 +437,13 @@
             .attach-card {
                 page-break-inside: avoid;
             }
+            .attach-card-wide {
+                page-break-inside: auto;
+            }
+            .attach-doc-content {
+                max-height: none;
+                overflow: visible;
+            }
             .table-custom, .audit-table {
                 page-break-inside: auto;
             }
@@ -423,6 +466,7 @@
             'investigasiBerjalan' => 'Investigasi Sedang Berjalan',
             'revisiInvestigasi' => 'Revisi Investigasi Diminta KSPI',
             'menungguDirutTahap2' => 'Menunggu Persetujuan Dirut (Tahap 2)',
+            'menungguDirutTahap3' => 'Menunggu Persetujuan Dirut (Tahap 3)',
             'menungguPilihEksekutorTindakLanjut' => 'Menunggu Pilih Eksekutor Tindak Lanjut',
             'tindakLanjutBerjalan' => 'Tindak Lanjut Sedang Berjalan',
             'menungguSdm' => 'Menunggu Eksekusi Administratif SDM',
@@ -431,13 +475,15 @@
             'ditolakDirektur' => 'Ditolak Direktur',
         ];
         $stKey = $pengaduan->status ?? 'menungguKadiv';
-        $statusLabel = $statusLabels[$stKey] ?? $stKey;
+        $statusLabel = ($stKey === 'menungguDirutTahap2' && ($sudahPeninjauanKembali ?? false))
+            ? 'Menunggu Persetujuan Dirut (Tahap 3)'
+            : ($statusLabels[$stKey] ?? $stKey);
 
         $badgeStyle = match($stKey) {
             'selesai' => 'background:#dcfce7; color:#15803d; border-color:#86efac;',
             'arsip' => 'background:#f1f5f9; color:#475569; border-color:#cbd5e1;',
             'ditolakDirektur' => 'background:#fee2e2; color:#b91c1c; border-color:#fca5a5;',
-            'menungguDirutTahap1', 'menungguDirutTahap2', 'menungguSdm' => 'background:#ffedd5; color:#c2410c; border-color:#fed7aa;',
+            'menungguDirutTahap1', 'menungguDirutTahap2', 'menungguDirutTahap3', 'menungguSdm' => 'background:#ffedd5; color:#c2410c; border-color:#fed7aa;',
             default => 'background:#e0f2fe; color:#0369a1; border-color:#bae6fd;',
         };
 
@@ -447,25 +493,27 @@
 
         if (!empty($fotoBukti)) {
             foreach ($fotoBukti as $i => $u) {
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Foto Bukti Pelapor #' . ($i + 1),
                     'folder' => 'Bukti Pelapor',
                     'url' => $u,
-                    'is_image' => true,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Foto_Bukti_' . ($i + 1) . '.jpg'),
+                    'is_image' => $isImg,
                     'type' => 'Foto',
                 ];
             }
         }
         if (!empty($dokumenPendukung)) {
             foreach ($dokumenPendukung as $i => $u) {
-                $ext = strtolower(pathinfo(parse_url($u, PHP_URL_PATH) ?? '', PATHINFO_EXTENSION));
-                $isImg = in_array($ext, ['jpg', 'jpeg', 'png', 'webp']);
+                $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
                 $lampiranList[] = [
                     'no' => $lCount++,
                     'label' => 'Dokumen Pendukung #' . ($i + 1),
                     'folder' => 'Dokumen Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Dokumen_' . ($i + 1)),
                     'is_image' => $isImg,
                     'type' => $isImg ? 'Foto' : 'Dokumen',
                 ];
@@ -478,6 +526,7 @@
                     'label' => 'Video Bukti Pelapor #' . ($i + 1),
                     'folder' => 'Video Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Video_' . ($i + 1) . '.mp4'),
                     'is_image' => false,
                     'type' => 'Video',
                 ];
@@ -490,37 +539,154 @@
                     'label' => 'Voice Note Pelapor #' . ($i + 1),
                     'folder' => 'Audio Pelapor',
                     'url' => $u,
+                    'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Voice_Note_' . ($i + 1) . '.m4a'),
                     'is_image' => false,
                     'type' => 'Audio',
                 ];
             }
         }
-        if (!empty($investigasiFoto)) {
-            foreach ($investigasiFoto as $i => $u) {
-                $lampiranList[] = [
-                    'no' => $lCount++,
-                    'label' => 'Foto Hasil Pemeriksaan #' . ($i + 1),
-                    'folder' => 'Hasil Investigasi',
-                    'url' => $u,
-                    'is_image' => true,
-                    'type' => 'Foto Investigasi',
-                ];
+        $riwayatInvLampiran = isset($riwayatInvestigasi) && is_array($riwayatInvestigasi) ? $riwayatInvestigasi : [];
+        if (!empty($riwayatInvLampiran)) {
+            $seenInvUrls = [];
+            foreach ($riwayatInvLampiran as $roundIdx => $round) {
+                $putaranKe = $round['tahap_ke'] ?? ($roundIdx + 1);
+                $folderRound = 'Investigasi Putaran #' . $putaranKe;
+                foreach (($round['investigasi_foto'] ?? []) as $i => $u) {
+                    if (isset($seenInvUrls[$u])) continue;
+                    $seenInvUrls[$u] = true;
+                    $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Foto Pemeriksaan P' . $putaranKe . ' #' . ($i + 1),
+                        'folder' => $folderRound,
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Foto_Investigasi_P' . $putaranKe . '_' . ($i + 1) . '.jpg'),
+                        'is_image' => $isImg,
+                        'type' => 'Foto Investigasi',
+                    ];
+                }
+                foreach (($round['investigasi_dokumen'] ?? []) as $i => $u) {
+                    if (isset($seenInvUrls[$u])) continue;
+                    $seenInvUrls[$u] = true;
+                    $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Dokumen Pemeriksaan P' . $putaranKe . ' #' . ($i + 1),
+                        'folder' => $folderRound,
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Dokumen_Investigasi_P' . $putaranKe . '_' . ($i + 1)),
+                        'is_image' => $isImg,
+                        'type' => $isImg ? 'Foto Investigasi' : 'Dokumen Investigasi',
+                    ];
+                }
+                foreach (($round['investigasi_video'] ?? []) as $i => $u) {
+                    if (isset($seenInvUrls[$u])) continue;
+                    $seenInvUrls[$u] = true;
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Video Pemeriksaan P' . $putaranKe . ' #' . ($i + 1),
+                        'folder' => $folderRound,
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Video_Investigasi_P' . $putaranKe . '_' . ($i + 1) . '.mp4'),
+                        'is_image' => false,
+                        'type' => 'Video Investigasi',
+                    ];
+                }
+                foreach (($round['investigasi_voice'] ?? []) as $i => $u) {
+                    if (isset($seenInvUrls[$u])) continue;
+                    $seenInvUrls[$u] = true;
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Voice Note Pemeriksaan P' . $putaranKe . ' #' . ($i + 1),
+                        'folder' => $folderRound,
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Voice_Investigasi_P' . $putaranKe . '_' . ($i + 1) . '.m4a'),
+                        'is_image' => false,
+                        'type' => 'Audio Investigasi',
+                    ];
+                }
+            }
+        } else {
+            if (!empty($investigasiFoto)) {
+                foreach ($investigasiFoto as $i => $u) {
+                    $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Foto Hasil Pemeriksaan #' . ($i + 1),
+                        'folder' => 'Hasil Investigasi',
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Foto_Investigasi_' . ($i + 1) . '.jpg'),
+                        'is_image' => $isImg,
+                        'type' => 'Foto Investigasi',
+                    ];
+                }
+            }
+            if (!empty($investigasiDokumen)) {
+                foreach ($investigasiDokumen as $i => $u) {
+                    $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Dokumen Pemeriksaan #' . ($i + 1),
+                        'folder' => 'Hasil Investigasi',
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Dokumen_Investigasi_' . ($i + 1)),
+                        'is_image' => $isImg,
+                        'type' => $isImg ? 'Foto Investigasi' : 'Dokumen Investigasi',
+                    ];
+                }
+            }
+            if (!empty($investigasiVideo)) {
+                foreach ($investigasiVideo as $i => $u) {
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Video Pemeriksaan #' . ($i + 1),
+                        'folder' => 'Hasil Investigasi',
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Video_Investigasi_' . ($i + 1) . '.mp4'),
+                        'is_image' => false,
+                        'type' => 'Video Investigasi',
+                    ];
+                }
+            }
+            if (!empty($investigasiVoice)) {
+                foreach ($investigasiVoice as $i => $u) {
+                    $lampiranList[] = [
+                        'no' => $lCount++,
+                        'label' => 'Voice Note Pemeriksaan #' . ($i + 1),
+                        'folder' => 'Hasil Investigasi',
+                        'url' => $u,
+                        'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Voice_Investigasi_' . ($i + 1) . '.m4a'),
+                        'is_image' => false,
+                        'type' => 'Audio Investigasi',
+                    ];
+                }
             }
         }
-        if (!empty($investigasiDokumen)) {
-            foreach ($investigasiDokumen as $i => $u) {
-                $ext = strtolower(pathinfo(parse_url($u, PHP_URL_PATH) ?? '', PATHINFO_EXTENSION));
-                $isImg = in_array($ext, ['jpg', 'jpeg', 'png', 'webp']);
-                $lampiranList[] = [
-                    'no' => $lCount++,
-                    'label' => 'Dokumen Pemeriksaan #' . ($i + 1),
-                    'folder' => 'Hasil Investigasi',
-                    'url' => $u,
-                    'is_image' => $isImg,
-                    'type' => $isImg ? 'Foto Investigasi' : 'Dokumen Investigasi',
-                ];
-            }
+        if (!empty($pengaduan->file_surat_putusan)) {
+            $u = $pengaduan->file_surat_putusan;
+            $isImg = \App\Support\PgArrayHelper::isImageUrl($u);
+            $lampiranList[] = [
+                'no' => $lCount++,
+                'label' => 'Surat Putusan Sanksi SDM',
+                'folder' => 'Putusan Sanksi',
+                'url' => $u,
+                'filename' => \App\Support\PgArrayHelper::extractFileName($u, 'Surat_Putusan_Sanksi.pdf'),
+                'is_image' => $isImg,
+                'type' => 'Putusan SDM',
+            ];
         }
+
+        // Perkaya setiap lampiran dengan klasifikasi konten & ekstraksi isi dokumen
+        foreach ($lampiranList as &$item) {
+            $item['kind'] = \App\Support\PgArrayHelper::inferAttachmentKind(
+                $item['url'],
+                $item['filename'] ?? null
+            );
+            $item['preview_text'] = in_array($item['kind'], ['docx', 'xlsx', 'text'], true)
+                ? \App\Support\PgArrayHelper::extractDocumentPreviewText($item['url'])
+                : null;
+        }
+        unset($item);
     @endphp
 
     {{-- BAR AKSI DI LAYAR WEB (TIDAK TERCETAK DI PDF) --}}
@@ -685,65 +851,111 @@
         </div>
 
         <!-- BAGIAN 4: HASIL INVESTIGASI & PUTUSAN (JIKA ADA) -->
-        @if (!empty($pengaduan->hasil_investigasi) || !empty($pengaduan->kesimpulan_investigasi) || !empty($pengaduan->nomor_surat_putusan))
+        @php
+            $suratRounds = !empty($riwayatInvestigasi) ? $riwayatInvestigasi : [];
+        @endphp
+        @if (!empty($suratRounds) || !empty($pengaduan->hasil_investigasi) || !empty($pengaduan->kesimpulan_investigasi) || !empty($pengaduan->nomor_surat_putusan))
             <div class="section-title">
                 <span class="num">IV</span> HASIL PEMERIKSAAN / INVESTIGASI & SANKSI
             </div>
-            <div class="info-card" style="border-left: 4px solid #0d2c6e; background:#f0f7ff;">
-                @if (!empty($pengaduan->kesimpulan_investigasi))
+            @foreach ($suratRounds as $rIdx => $invRound)
+                @php
+                    $rKes = strtolower((string) ($invRound['kesimpulan_investigasi'] ?? ''));
+                    $rFotoCount = count($invRound['investigasi_foto'] ?? []);
+                    $rDokCount = count($invRound['investigasi_dokumen'] ?? []);
+                    $rVidCount = count($invRound['investigasi_video'] ?? []);
+                    $rVocCount = count($invRound['investigasi_voice'] ?? []);
+                @endphp
+                <div class="info-card" style="border-left: 4px solid {{ ($invRound['jenis_tahap'] ?? '') === 'peninjauan_kembali' ? '#d97706' : '#0d2c6e' }}; background:#f0f7ff; margin-bottom:10px;">
                     <div class="info-row">
-                        <span class="info-lbl">Kesimpulan Investigasi</span>
+                        <span class="info-lbl">Tahap Pemeriksaan</span>
                         <span class="info-sep">:</span>
                         <span class="info-val">
-                            @if (strtolower($pengaduan->kesimpulan_investigasi) === 'terbukti')
-                                <span style="background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:9pt;">
-                                    TERBUKTI
-                                </span>
-                            @else
-                                <span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:9pt;">
-                                    TIDAK TERBUKTI
-                                </span>
+                            <strong>{{ $invRound['label_tahap'] ?? ('Putaran #' . ($rIdx + 1)) }}</strong>
+                            @if (!empty($invRound['tanggal']))
+                                ({{ date('d/m/Y H:i', strtotime($invRound['tanggal'])) }} WIB)
                             @endif
                         </span>
                     </div>
-                @endif
-                @if (!empty($pengaduan->petugas_investigasi))
+                    @if (!empty($rKes))
+                        <div class="info-row">
+                            <span class="info-lbl">Kesimpulan Investigasi</span>
+                            <span class="info-sep">:</span>
+                            <span class="info-val">
+                                @if ($rKes === 'terbukti')
+                                    <span style="background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:9pt;">
+                                        TERBUKTI
+                                    </span>
+                                @else
+                                    <span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:9pt;">
+                                        TIDAK TERBUKTI
+                                    </span>
+                                @endif
+                            </span>
+                        </div>
+                    @endif
+                    @if (!empty($invRound['petugas_investigasi']))
+                        <div class="info-row">
+                            <span class="info-lbl">Tim / Petugas Investigator</span>
+                            <span class="info-sep">:</span>
+                            <span class="info-val">{{ $invRound['petugas_investigasi'] }}</span>
+                        </div>
+                    @endif
+                    @if (!empty($invRound['catatan_peninjauan_kembali']))
+                        <div class="info-row">
+                            <span class="info-lbl">Arahan Peninjauan Kembali</span>
+                            <span class="info-sep">:</span>
+                            <span class="info-val">{{ $invRound['catatan_peninjauan_kembali'] }}</span>
+                        </div>
+                    @endif
+                    @if (!empty($invRound['hasil_investigasi']))
+                        <div class="info-row" style="margin-top:6px; display:block;">
+                            <span class="info-lbl" style="display:block; margin-bottom:3px;">Fakta Temuan Investigasi:</span>
+                            <div style="background:#fff; border:1px solid #cbd5e1; padding:8px 10px; border-radius:4px; font-size:9.5pt; white-space:pre-line;">
+                                {{ $invRound['hasil_investigasi'] }}
+                            </div>
+                        </div>
+                    @endif
+                    @if (!empty($invRound['surat_rekomendasi']))
+                        <div class="info-row" style="margin-top:6px; display:block;">
+                            <span class="info-lbl" style="display:block; margin-bottom:3px;">Rekomendasi Tindak Lanjut:</span>
+                            <div style="background:#fff; border:1px solid #cbd5e1; padding:8px 10px; border-radius:4px; font-size:9.5pt; white-space:pre-line;">
+                                {{ $invRound['surat_rekomendasi'] }}
+                            </div>
+                        </div>
+                    @endif
+                    @if ($rFotoCount + $rDokCount + $rVidCount + $rVocCount > 0)
+                        <div class="info-row" style="margin-top:6px;">
+                            <span class="info-lbl">Bukti Terlampir</span>
+                            <span class="info-sep">:</span>
+                            <span class="info-val">
+                                {{ implode(', ', array_filter([
+                                    $rFotoCount > 0 ? "$rFotoCount Foto" : null,
+                                    $rDokCount > 0 ? "$rDokCount Dokumen" : null,
+                                    $rVidCount > 0 ? "$rVidCount Video" : null,
+                                    $rVocCount > 0 ? "$rVocCount Audio" : null,
+                                ])) }}
+                            </span>
+                        </div>
+                    @endif
+                </div>
+            @endforeach
+
+            @if (!empty($pengaduan->nomor_surat_putusan))
+                <div class="info-card" style="border-left: 4px solid #0369a1; background:#f8fafc;">
                     <div class="info-row">
-                        <span class="info-lbl">Tim / Petugas Investigator</span>
-                        <span class="info-sep">:</span>
-                        <span class="info-val">{{ $pengaduan->petugas_investigasi }}</span>
-                    </div>
-                @endif
-                @if (!empty($pengaduan->hasil_investigasi))
-                    <div class="info-row" style="margin-top:6px; display:block;">
-                        <span class="info-lbl" style="display:block; margin-bottom:3px;">Fakta Temuan Investigasi:</span>
-                        <div style="background:#fff; border:1px solid #cbd5e1; padding:8px 10px; border-radius:4px; font-size:9.5pt; white-space:pre-line;">
-                            {{ $pengaduan->hasil_investigasi }}
-                        </div>
-                    </div>
-                @endif
-                @if (!empty($pengaduan->surat_rekomendasi))
-                    <div class="info-row" style="margin-top:6px; display:block;">
-                        <span class="info-lbl" style="display:block; margin-bottom:3px;">Rekomendasi Tindak Lanjut:</span>
-                        <div style="background:#fff; border:1px solid #cbd5e1; padding:8px 10px; border-radius:4px; font-size:9.5pt; white-space:pre-line;">
-                            {{ $pengaduan->surat_rekomendasi }}
-                        </div>
-                    </div>
-                @endif
-                @if (!empty($pengaduan->nomor_surat_putusan))
-                    <div class="info-row" style="margin-top:8px;">
                         <span class="info-lbl">Surat Putusan Sanksi</span>
                         <span class="info-sep">:</span>
                         <span class="info-val">
-                            Nomor: <strong>{{ $pengaduan->nomor_surat_putusan }}</strong> 
+                            Nomor: <strong>{{ $pengaduan->nomor_surat_putusan }}</strong>
                             &bull; Jenis: <strong>{{ $pengaduan->jenis_sanksi ?? '-' }}</strong>
                             @if (!empty($pengaduan->tanggal_surat_putusan))
                                 (Tanggal: {{ date('d F Y', strtotime($pengaduan->tanggal_surat_putusan)) }})
                             @endif
                         </span>
                     </div>
-                @endif
-            </div>
+                </div>
+            @endif
         @endif
 
         <!-- BAGIAN 5: RIWAYAT DISPOSISI & AUDIT TRAIL -->
@@ -804,7 +1016,14 @@
         @else
             <div class="attach-grid">
                 @foreach ($lampiranList as $item)
-                    <div class="attach-card">
+                    @php
+                        $hasRichContent = !$item['is_image'] && (
+                            $item['kind'] === 'pdf' ||
+                            !empty($item['preview_text']) ||
+                            in_array($item['kind'], ['video', 'audio'], true)
+                        );
+                    @endphp
+                    <div class="attach-card {{ $hasRichContent ? 'attach-card-wide' : '' }}">
                         <div style="display:flex; justify-content:space-between; align-items:center;">
                             <strong style="font-family:'Plus Jakarta Sans', sans-serif; font-size:9pt; color:#0d2c6e;">
                                 #{{ $item['no'] }}. {{ $item['label'] }}
@@ -817,11 +1036,22 @@
                             Kategori Berkas: <strong>{{ $item['folder'] }}</strong>
                         </div>
                         @if ($item['is_image'])
-                            <img src="{{ $item['url'] }}" alt="{{ $item['label'] }}" class="attach-thumb" onerror="this.style.display='none';">
+                            <a href="{{ $item['url'] }}" data-attachment-name="{{ $item['filename'] ?? $item['label'] }}" onclick="return handleSuratAttachmentClick(event, this)" target="_blank">
+                                <img src="{{ $item['url'] }}" alt="{{ $item['label'] }}" class="attach-thumb" onerror="this.style.display='none';">
+                            </a>
                         @else
                             <div style="margin-top:6px; font-size:8.5pt;">
-                                Berkas dokumen: <a href="{{ $item['url'] }}" target="_blank" style="color:#0284c7; word-break:break-all;">{{ basename($item['url']) }}</a>
+                                Berkas dokumen: <a href="{{ $item['url'] }}" data-attachment-name="{{ $item['filename'] ?? $item['label'] }}" onclick="return handleSuratAttachmentClick(event, this)" target="_blank" style="color:#0284c7; word-break:break-all;">{{ $item['filename'] ?? basename($item['url']) }}</a>
                             </div>
+                            @if ($item['kind'] === 'pdf')
+                                <iframe class="attach-pdf-frame" data-raw-src="{{ $item['url'] }}" title="{{ $item['filename'] ?? $item['label'] }}"></iframe>
+                            @elseif (!empty($item['preview_text']))
+                                <div class="attach-doc-content">{{ $item['preview_text'] }}</div>
+                            @elseif ($item['kind'] === 'video')
+                                <video controls class="attach-media-el" data-raw-src="{{ $item['url'] }}"></video>
+                            @elseif ($item['kind'] === 'audio')
+                                <audio controls style="width:100%; margin-top:8px;" data-raw-src="{{ $item['url'] }}"></audio>
+                            @endif
                         @endif
                     </div>
                 @endforeach
@@ -871,5 +1101,67 @@
         </div>
     </div>
 
+<script>
+function dataUriToBlobObject(dataUri) {
+    var commaIdx = dataUri.indexOf(',');
+    if (commaIdx === -1) return null;
+    var header = dataUri.substring(5, commaIdx);
+    var mime = (header.split(';')[0] || 'application/octet-stream').trim();
+    var b64 = dataUri.substring(commaIdx + 1).replace(/\s+/g, '');
+    var bin = atob(b64);
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+    }
+    var blob = new Blob([bytes], { type: mime });
+    return { mime: mime, url: URL.createObjectURL(blob) };
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('[data-raw-src]').forEach(function (el) {
+        var raw = (el.getAttribute('data-raw-src') || '').trim();
+        if (!raw) return;
+        if (raw.startsWith('data:')) {
+            try {
+                var res = dataUriToBlobObject(raw);
+                if (res) {
+                    el.setAttribute('src', res.url);
+                }
+            } catch (_) {}
+        } else {
+            el.setAttribute('src', raw);
+        }
+    });
+});
+
+function handleSuratAttachmentClick(event, el) {
+    var href = el.getAttribute('href') || '';
+    if (!href.startsWith('data:')) {
+        return true;
+    }
+    event.preventDefault();
+    try {
+        var res = dataUriToBlobObject(href);
+        if (!res) return false;
+        var mime = res.mime;
+        var blobUrl = res.url;
+        var fileName = el.getAttribute('data-attachment-name') || 'lampiran';
+        if (mime.startsWith('image/') || mime === 'application/pdf' || mime.startsWith('video/') || mime.startsWith('audio/')) {
+            window.open(blobUrl, '_blank');
+        } else {
+            var a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+    } catch (err) {
+        alert('Gagal membuka berkas lampiran: ' + err);
+    }
+    return false;
+}
+</script>
 </body>
 </html>

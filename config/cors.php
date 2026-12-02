@@ -11,7 +11,7 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => ['*'],
+    'allowed_origins' => !empty($extraOrigins) ? array_values($extraOrigins) : ['*'],
 
     'allowed_origins_patterns' => [],
 

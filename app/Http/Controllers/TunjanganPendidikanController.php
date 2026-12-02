@@ -277,6 +277,19 @@ class TunjanganPendidikanController extends Controller
                 'created_at'        => now(),
             ]);
 
+            try {
+                if (class_exists(\App\Services\OneSignalService::class)) {
+                    \App\Services\OneSignalService::kirimNotifikasiPegawai(
+                        $nik,
+                        'Tunjangan Pendidikan Diterbitkan',
+                        "Slip Tunjangan Pendidikan periode {$bulanLabel} telah diterbitkan. Silakan cek rinciannya di aplikasi SIMPEG.",
+                        ['type' => 'tunjangan_pendidikan', 'id' => (string) $insertedId, 'bulan' => $bulanLabel]
+                    );
+                }
+            } catch (\Throwable $e) {
+                Log::warning('OneSignal push tunjangan pendidikan failed: ' . $e->getMessage());
+            }
+
             return redirect()->route('tunjangan-pendidikan.show', $insertedId)
                 ->with('success', 'Data Tunjangan Pendidikan berhasil disimpan dan slip siap dicetak.');
         } catch (\Throwable $e) {
