@@ -474,6 +474,76 @@ class ApiPegawaiController extends Controller
     }
 
     /**
+     * Parse [tahun, bulan] dari label periode (mis. "NOVEMBER 2026", "Oktober 2026").
+     */
+    protected function parsePeriodeYearMonth(?string $label, int $fallbackYear = 0, int $fallbackMonth = 0): array
+    {
+        $tahun = $fallbackYear;
+        $bulan = $fallbackMonth;
+        $text = trim((string) $label);
+
+        if ($text !== '') {
+            $bulanMap = [
+                'januari' => 1, 'january' => 1,
+                'februari' => 2, 'february' => 2,
+                'maret' => 3, 'march' => 3,
+                'april' => 4,
+                'mei' => 5, 'may' => 5,
+                'juni' => 6, 'june' => 6,
+                'juli' => 7, 'july' => 7,
+                'agustus' => 8, 'august' => 8,
+                'september' => 9,
+                'oktober' => 10, 'october' => 10,
+                'november' => 11,
+                'desember' => 12, 'december' => 12,
+            ];
+            $lower = strtolower($text);
+            foreach ($bulanMap as $name => $num) {
+                if (str_contains($lower, $name)) {
+                    $bulan = $num;
+                    break;
+                }
+            }
+            if (preg_match('/\b(20\d{2})\b/', $text, $m)) {
+                $tahun = (int) $m[1];
+            }
+        }
+
+        return [$tahun, $bulan];
+    }
+
+    /**
+     * Enrich baris payroll dengan nominal lembur dari tabel prestasi untuk periode yang sama.
+     */
+    protected function enrichPayrollLembur(object $payroll, $pegawaiId): object
+    {
+        $prefix = sprintf('%04d-%02d', (int) ($payroll->tahun ?? now()->year), (int) ($payroll->bulan ?? now()->month));
+        $monthPadded = str_pad((int) ($payroll->bulan ?? now()->month), 2, '0', STR_PAD_LEFT);
+        try {
+            $pRow = DB::table('prestasi')
+                ->where('pegawai_id', $pegawaiId)
+                ->where(function ($q) use ($prefix, $payroll, $monthPadded) {
+                    $q->where('tanggal', 'like', "$prefix%")
+                      ->orWhere('tanggal', 'like', "%{$payroll->tahun}-$monthPadded-%")
+                      ->orWhere('tanggal', 'like', "%{$payroll->tahun}-{$payroll->bulan}-%");
+                })
+                ->orderByDesc('id')
+                ->first();
+            if ($pRow) {
+                $meta = json_decode($pRow->keterangan ?? '{}', true) ?: [];
+                $jam = (float) ($meta['jam_lembur'] ?? ($pRow->jam_lembur ?? 0));
+                $nominal = (int) ($meta['nominal_lembur'] ?? round($jam * \App\Http\Controllers\PrestasiController::RATE_LEMBUR_PER_JAM));
+                $selisih = $nominal - (int) ($payroll->lembur ?? 0);
+                $payroll->lembur = $nominal;
+                $payroll->total_pendapatan = (int) ($payroll->total_pendapatan ?? 0) + $selisih;
+                $payroll->gaji_bersih = (int) ($payroll->gaji_bersih ?? 0) + $selisih;
+            }
+        } catch (\Throwable $e) {}
+
+        return $payroll;
+    }
+
+    /**
      * Payroll - Slip Gaji Bulanan
      */
     public function slipGaji(Request $request)
@@ -483,15 +553,28 @@ class ApiPegawaiController extends Controller
             return $resp;
         }
 
+        $hasExplicitPeriod = $request->filled('bulan') || $request->filled('tahun');
         $bulanReq = $request->filled('bulan') ? (int) $request->bulan : (int) now()->month;
         $tahunReq = $request->filled('tahun') ? (int) $request->tahun : (int) now()->year;
 
-        $payroll = DB::table('payroll')
-            ->where('pegawai_id', $pegawai->id)
-            ->where('bulan', $bulanReq)
-            ->where('tahun', $tahunReq)
-            ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
-            ->first();
+        if ($hasExplicitPeriod) {
+            $payroll = DB::table('payroll')
+                ->where('pegawai_id', $pegawai->id)
+                ->where('bulan', $bulanReq)
+                ->where('tahun', $tahunReq)
+                ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
+                ->orderByDesc('id')
+                ->first();
+        } else {
+            // Default: ambil periode payroll terbaru yang sudah diterbitkan
+            $payroll = DB::table('payroll')
+                ->where('pegawai_id', $pegawai->id)
+                ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
+                ->orderByDesc('tahun')
+                ->orderByDesc('bulan')
+                ->orderByDesc('id')
+                ->first();
+        }
 
         $bulanNames = [
             1 => 'Januari', 2 => 'Februari', 3 => 'Maret', 4 => 'April',
@@ -501,15 +584,21 @@ class ApiPegawaiController extends Controller
         $namaBulan = $bulanNames[$bulanReq] ?? ('Bulan ' . $bulanReq);
 
         if (! $payroll) {
-            $pendingPayroll = DB::table('payroll')
-                ->where('pegawai_id', $pegawai->id)
-                ->where('bulan', $bulanReq)
-                ->where('tahun', $tahunReq)
-                ->first();
+            $pendingQuery = DB::table('payroll')->where('pegawai_id', $pegawai->id);
+            if ($hasExplicitPeriod) {
+                $pendingQuery->where('bulan', $bulanReq)->where('tahun', $tahunReq);
+            } else {
+                $pendingQuery->orderByDesc('tahun')->orderByDesc('bulan')->orderByDesc('id');
+            }
+            $pendingPayroll = $pendingQuery->first();
 
             $msg = $pendingPayroll
-                ? "Slip gaji periode $namaBulan $tahunReq masih dalam proses verifikasi & approval berjenjang."
-                : "Belum ada slip gaji yang diterbitkan untuk periode $namaBulan $tahunReq.";
+                ? ($hasExplicitPeriod
+                    ? "Slip gaji periode $namaBulan $tahunReq masih dalam proses verifikasi & approval berjenjang."
+                    : 'Slip gaji terbaru masih dalam proses verifikasi & approval berjenjang.')
+                : ($hasExplicitPeriod
+                    ? "Belum ada slip gaji yang diterbitkan untuk periode $namaBulan $tahunReq."
+                    : 'Belum ada slip gaji yang diterbitkan.');
 
             return response()->json([
                 'success' => false,
@@ -526,37 +615,16 @@ class ApiPegawaiController extends Controller
             ]);
         }
 
-        if ($payroll) {
-            $prefix = sprintf('%04d-%02d', (int) ($payroll->tahun ?? now()->year), (int) ($payroll->bulan ?? now()->month));
-            $monthPadded = str_pad((int) ($payroll->bulan ?? now()->month), 2, '0', STR_PAD_LEFT);
-            try {
-                $pRow = DB::table('prestasi')
-                    ->where('pegawai_id', $pegawai->id)
-                    ->where(function ($q) use ($prefix, $payroll, $monthPadded) {
-                        $q->where('tanggal', 'like', "$prefix%")
-                          ->orWhere('tanggal', 'like', "%{$payroll->tahun}-$monthPadded-%")
-                          ->orWhere('tanggal', 'like', "%{$payroll->tahun}-{$payroll->bulan}-%");
-                    })
-                    ->orderByDesc('id')
-                    ->first();
-                if ($pRow) {
-                    $meta = json_decode($pRow->keterangan ?? '{}', true) ?: [];
-                    $jam = (float) ($meta['jam_lembur'] ?? ($pRow->jam_lembur ?? 0));
-                    $nominal = (int) ($meta['nominal_lembur'] ?? round($jam * \App\Http\Controllers\PrestasiController::RATE_LEMBUR_PER_JAM));
-                    $selisih = $nominal - (int) ($payroll->lembur ?? 0);
-                    $payroll->lembur = $nominal;
-                    $payroll->total_pendapatan = (int) ($payroll->total_pendapatan ?? 0) + $selisih;
-                    $payroll->gaji_bersih = (int) ($payroll->gaji_bersih ?? 0) + $selisih;
-                }
-            } catch (\Throwable $e) {}
-        }
+        $payroll = $this->enrichPayrollLembur($payroll, $pegawai->id);
 
         $payrolls = DB::table('payroll')
             ->where('pegawai_id', $pegawai->id)
             ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
             ->orderByDesc('tahun')
             ->orderByDesc('bulan')
-            ->get();
+            ->orderByDesc('id')
+            ->get()
+            ->map(fn ($row) => $this->enrichPayrollLembur($row, $pegawai->id));
 
         return response()->json([
             'success' => true,
@@ -581,18 +649,31 @@ class ApiPegawaiController extends Controller
             return $resp;
         }
 
-        $tahunReq = $request->filled('tahun') ? (int) $request->tahun : (int) now()->year;
+        $hasExplicitYear = $request->filled('tahun');
+        $tahunReq = $hasExplicitYear ? (int) $request->tahun : (int) now()->year;
 
-        $thr = DB::table('thr')
-            ->where('pegawai_id', $pegawai->id)
-            ->where('tahun', $tahunReq)
-            ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
-            ->first();
+        if ($hasExplicitYear) {
+            $thr = DB::table('thr')
+                ->where('pegawai_id', $pegawai->id)
+                ->where('tahun', $tahunReq)
+                ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
+                ->orderByDesc('id')
+                ->first();
+        } else {
+            $thr = DB::table('thr')
+                ->where('pegawai_id', $pegawai->id)
+                ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
+                ->orderByDesc('tahun')
+                ->orderByDesc('id')
+                ->first();
+        }
 
         if (! $thr) {
             return response()->json([
                 'success' => false,
-                'message' => "Belum ada slip THR yang diterbitkan untuk tahun $tahunReq.",
+                'message' => $hasExplicitYear
+                    ? "Belum ada slip THR yang diterbitkan untuk tahun $tahunReq."
+                    : 'Belum ada slip THR yang diterbitkan.',
                 'data' => [
                     'nik' => $pegawai->nik,
                     'nama' => $pegawai->name,
@@ -606,6 +687,7 @@ class ApiPegawaiController extends Controller
             ->where('pegawai_id', $pegawai->id)
             ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan'])
             ->orderByDesc('tahun')
+            ->orderByDesc('id')
             ->get();
 
         return response()->json([
@@ -646,6 +728,10 @@ class ApiPegawaiController extends Controller
             $jmlPotongan = $potKoperasi + $potKas;
             $diterima = max(0, $jmlPendapatan - $jmlPotongan);
 
+            $bulanLabel = $it->bulan_label ?? ('JULI ' . date('Y'));
+            $fallbackYear = ! empty($it->created_at) ? (int) date('Y', strtotime((string) $it->created_at)) : (int) date('Y');
+            [$sortYear, $sortMonth] = $this->parsePeriodeYearMonth($bulanLabel, $fallbackYear, 0);
+
             return [
                 'id' => $it->id,
                 'pegawai_id' => $pegawai->id,
@@ -654,7 +740,9 @@ class ApiPegawaiController extends Controller
                 'jabatan' => $pegawai->jabatan ?? '-',
                 'unit_kerja' => $pegawai->unit_kerja ?? '-',
                 'golongan' => $pegawai->golongan_detail ?? ($pegawai->golongan ?? '-'),
-                'bulan_label' => $it->bulan_label ?? ('JULI ' . date('Y')),
+                'bulan_label' => $bulanLabel,
+                'tahun' => $sortYear,
+                'bulan' => $sortMonth,
                 'gapok' => $gapok,
                 'tunjangan_istri' => $tIstri,
                 'tunjangan_anak' => $tAnak,
@@ -665,7 +753,10 @@ class ApiPegawaiController extends Controller
                 'diterima' => $diterima,
                 'created_at' => $it->created_at,
             ];
-        });
+        })->sort(function ($a, $b) {
+            return [$b['tahun'], $b['bulan'], (int) $b['id']]
+                <=> [$a['tahun'], $a['bulan'], (int) $a['id']];
+        })->values();
 
         // Also check gaji_13 for historical records
         $gaji13List = DB::table('gaji_13')
@@ -683,6 +774,7 @@ class ApiPegawaiController extends Controller
                 'unit_kerja' => $pegawai->unit_kerja ?? '-',
                 'golongan' => $pegawai->golongan_detail ?? ($pegawai->golongan ?? '-'),
                 'tunjangan_pendidikan' => $formatted,
+                'tunjangan_pendidikan_terbaru' => $formatted->first(),
                 'history_gaji_13' => $gaji13List,
             ],
         ]);
@@ -854,10 +946,21 @@ class ApiPegawaiController extends Controller
                 ];
             }
 
-            $bulan = (int) ($r->bulan ?? (isset($r->created_at) ? date('n', strtotime($r->created_at)) : 1));
-            $tahun = (int) ($r->tahun ?? (isset($r->created_at) ? date('Y', strtotime($r->created_at)) : (int) date('Y')));
+            $bulan = (int) ($r->bulan ?? 0);
+            $tahun = (int) ($r->tahun ?? 0);
+            $fallbackYear = $tahun > 0 ? $tahun : (isset($r->created_at) ? (int) date('Y', strtotime($r->created_at)) : (int) date('Y'));
+            $fallbackMonth = $bulan > 0 ? $bulan : (isset($r->created_at) ? (int) date('n', strtotime($r->created_at)) : 1);
+            if (! empty($r->periode)) {
+                [$parsedYear, $parsedMonth] = $this->parsePeriodeYearMonth((string) $r->periode, $fallbackYear, $fallbackMonth);
+                if ($tahun <= 0) $tahun = $parsedYear;
+                if ($bulan <= 0) $bulan = $parsedMonth;
+            } else {
+                $tahun = $fallbackYear;
+                $bulan = $fallbackMonth;
+            }
             $bName = $bulanNames[$bulan] ?? ('Bulan ' . $bulan);
             $periode = !empty($r->periode) ? $r->periode : "$bName $tahun";
+            $isFromPayroll = property_exists($r, 'gapok') && ! property_exists($r, 'insentif_jabatan');
 
             // Penerimaan Insentif (Non-Gapok PDAM)
             $insentifJabatan = (int) ($r->tunjangan_jabatan ?? ($r->insentif_jabatan ?? 0));
@@ -918,8 +1021,10 @@ class ApiPegawaiController extends Controller
                 'unit_kerja' => $pegawai->unit_kerja,
                 'golongan' => $pegawai->golongan,
                 'periode' => $periode,
+                'judul' => $r->judul ?? "Slip Insentif $periode",
                 'bulan' => $bulan,
                 'tahun' => $tahun,
+                '_source_rank' => $isFromPayroll ? 1 : 0,
                 'status' => 'Terbit & Final',
                 'disetujui_oleh' => $r->disetujui_oleh ?? 'Nurpan, S.E., M.Si.',
                 // Penerimaan
@@ -967,6 +1072,18 @@ class ApiPegawaiController extends Controller
             ];
         });
 
+        $formattedList = $formattedList->sort(function ($a, $b) {
+            return [$b['tahun'], $b['bulan'], (int) ($a['_source_rank'] ?? 0), (int) $b['id']]
+                <=> [$a['tahun'], $a['bulan'], (int) ($b['_source_rank'] ?? 0), (int) $a['id']];
+        })->unique(function ($row) {
+            return ($row['tahun'] > 0 && $row['bulan'] > 0)
+                ? "{$row['tahun']}-{$row['bulan']}"
+                : strtolower(trim((string) ($row['periode'] ?? '')));
+        })->map(function ($row) {
+            unset($row['_source_rank']);
+            return $row;
+        })->values();
+
         $latestInsentif = $formattedList->first();
 
         return response()->json([
@@ -978,7 +1095,7 @@ class ApiPegawaiController extends Controller
                 'jabatan' => $pegawai->jabatan,
                 'unit_kerja' => $pegawai->unit_kerja,
                 'insentif' => $latestInsentif,
-                'list' => $formattedList->values(),
+                'list' => $formattedList,
             ],
         ]);
     }
@@ -2176,11 +2293,26 @@ class ApiPegawaiController extends Controller
                 return trim(str_ireplace($en, $id, (string) $str));
             };
 
-            // Urutkan & prioritaskan prestasi -> lembur -> payroll per bulan
-            return $allItems->map(function ($item) use ($normalizeBulan) {
+            // Urutkan terbaru terlebih dulu & prioritaskan prestasi -> lembur -> payroll per bulan
+            $sourceRank = ['prestasi' => 0, 'lembur' => 1, 'payroll' => 2];
+            return $allItems->map(function ($item) use ($normalizeBulan, $sourceRank) {
                 $item['bulan'] = $normalizeBulan($item['bulan']);
+                $fallbackYear = ! empty($item['created_at']) ? (int) date('Y', strtotime((string) $item['created_at'])) : 0;
+                $fallbackMonth = ! empty($item['created_at']) ? (int) date('n', strtotime((string) $item['created_at'])) : 0;
+                [$y, $m] = $this->parsePeriodeYearMonth($item['bulan'], $fallbackYear, $fallbackMonth);
+                $item['_sort_y'] = $y;
+                $item['_sort_m'] = $m;
+                $item['_sort_rank'] = $sourceRank[$item['source'] ?? 'payroll'] ?? 2;
                 return $item;
-            })->unique('bulan')->values()->all();
+            })->sort(function ($a, $b) {
+                return [$b['_sort_y'], $b['_sort_m'], $a['_sort_rank'], (int) ($b['id'] ?? 0)]
+                    <=> [$a['_sort_y'], $a['_sort_m'], $b['_sort_rank'], (int) ($a['id'] ?? 0)];
+            })->unique(function ($item) {
+                return strtolower(trim((string) $item['bulan']));
+            })->map(function ($item) {
+                unset($item['_sort_y'], $item['_sort_m'], $item['_sort_rank']);
+                return $item;
+            })->values()->all();
         });
 
         return response()->json([
