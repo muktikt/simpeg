@@ -23,10 +23,14 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        // Paksa HTTPS di production, APP_URL HTTPS, atau host non-lokal (Traefik Dokploy)
-        if ($this->app->environment('production')
+        // Paksa HTTPS hanya untuk host non-lokal (mis. domain production via Traefik Dokploy)
+        $isLocalHost = in_array(request()->getHost(), ['127.0.0.1', 'localhost', '::1'], true);
+
+        if (! $isLocalHost && (
+            $this->app->environment('production')
             || str_starts_with((string) config('app.url'), 'https://')
-            || ! in_array(request()->getHost(), ['127.0.0.1', 'localhost'], true)) {
+            || ! $this->app->runningInConsole()
+        )) {
             URL::forceScheme('https');
         }
 
