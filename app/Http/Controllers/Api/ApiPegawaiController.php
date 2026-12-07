@@ -1101,7 +1101,8 @@ class ApiPegawaiController extends Controller
     }
 
     /**
-     * Absensi Kehadiran
+     * Absensi Kehadiran (memprioritaskan rekap bulanan SET Absensi web pada tabel `attendance`,
+     * lalu fallback ke presensi harian mobile pada tabel `absensi_harian`).
      */
     public function absensi(Request $request)
     {
@@ -1110,29 +1111,216 @@ class ApiPegawaiController extends Controller
             return $resp;
         }
 
-        $data = DB::table('absensi_harian')
-            ->where('pegawai_id', $pegawai->id)
-            ->orderByDesc('tanggal')
-            ->limit(30)
-            ->get();
+        $rekapBulanan = $this->buildAttendanceRekapForPegawai($pegawai->id);
 
-        $now = now();
-        $bulanLabel = $now->translatedFormat('F Y');
-        $hadir = $data->where('status', 'HADIR')->count();
-        $telat = $data->where('status', 'TELAT')->count();
-        $izin = $data->whereIn('status', ['IZIN', 'SAKIT', 'CUTI'])->count();
+        $data = collect();
+        try {
+            $data = DB::table('absensi_harian')
+                ->where('pegawai_id', $pegawai->id)
+                ->orderByDesc('tanggal')
+                ->limit(60)
+                ->get();
+        } catch (\Throwable $e) {
+            $data = collect();
+        }
+
+        $summary = $this->resolveAbsensiSummary($rekapBulanan, $data);
 
         return response()->json([
             'success' => true,
             'message' => 'Data absensi berhasil diambil',
-            'summary' => [
-                'bulan_label' => $bulanLabel,
-                'hadir' => $hadir,
-                'telat' => $telat,
-                'izin' => $izin,
-            ],
+            'summary' => $summary,
+            'rekap_bulanan' => $rekapBulanan->take(12)->values(),
+            'rekap_terbaru' => $rekapBulanan->first(),
             'data' => $data,
         ]);
+    }
+
+    /**
+     * Susun daftar rekap absensi bulanan dari tabel `attendance` (input/import SDM web)
+     * urut periode terbaru ke terlama, dilengkapi rincian jam terlambat & metadata `prestasi`.
+     */
+    private function buildAttendanceRekapForPegawai(int|string $pegawaiId): \Illuminate\Support\Collection
+    {
+        try {
+            $attendanceRows = DB::table('attendance')
+                ->where('pegawai_id', $pegawaiId)
+                ->orderByDesc('tahun')
+                ->orderByDesc('bulan')
+                ->orderByDesc('id')
+                ->get();
+        } catch (\Throwable $e) {
+            return collect();
+        }
+
+        if ($attendanceRows->isEmpty()) {
+            return collect();
+        }
+
+        $hariKerjaDefault = (int) cache()->get('simpeg_hari_kerja', 25);
+        $prestasiByYm = $this->loadPrestasiMetaByPeriod($pegawaiId);
+
+        return $attendanceRows->map(function ($r) use ($hariKerjaDefault, $prestasiByYm) {
+            $bulan = (int) ($r->bulan ?? now()->month);
+            $tahun = (int) ($r->tahun ?? now()->year);
+            $meta = \App\Http\Controllers\AbsensiController::decodeBulanLabelMeta(
+                $r->bulan_label ?? null,
+                $bulan,
+                $tahun
+            );
+
+            $hasDetail = ! empty($meta['has_detail']);
+            $telatCol = (int) ($r->telat ?? 0);
+            $telatA = $hasDetail ? (int) $meta['telat_a'] : $telatCol;
+            $telatB = (int) $meta['telat_b'];
+            $telatC = (int) $meta['telat_c'];
+            $telatD = (int) $meta['telat_d'];
+            $pulangCepat = (int) $meta['pulang_cepat'];
+            $noInOut = (int) $meta['no_in_out'];
+            $apelHariBesar = (int) $meta['apel_hari_besar'];
+
+            $totalTelat = $hasDetail
+                ? ($telatA + $telatB + $telatC + $telatD + $pulangCepat + $noInOut)
+                : $telatCol;
+
+            $pMeta = $prestasiByYm["{$tahun}-{$bulan}"] ?? [];
+            $izinPres = (int) ($pMeta['izin_ket'] ?? 0)
+                + (int) ($pMeta['izin_non_ket'] ?? 0)
+                + (int) ($pMeta['sakit_ket'] ?? 0)
+                + (int) ($pMeta['sakit_non_ket'] ?? 0)
+                + (int) ($pMeta['cuti'] ?? 0);
+            $izinCol = (int) ($r->izin ?? 0);
+
+            return [
+                'id' => (int) ($r->id ?? 0),
+                'pegawai_id' => $r->pegawai_id,
+                'tahun' => $tahun,
+                'bulan' => $bulan,
+                'bulan_label' => $meta['label'],
+                'tgl_rekap_absen' => $meta['tgl_rekap_absen'] ?: sprintf('%04d-%02d-01', $tahun, $bulan),
+                'hari_kerja' => $hariKerjaDefault,
+                'hadir' => (int) ($r->hadir ?? 0),
+                'telat' => $totalTelat,
+                'izin' => $izinCol > 0 ? $izinCol : $izinPres,
+                'telat_a' => $telatA,
+                'telat_b' => $telatB,
+                'telat_c' => $telatC,
+                'telat_d' => $telatD,
+                'pulang_cepat' => $pulangCepat,
+                'no_in_out' => $noInOut,
+                'apel_hari_besar' => $apelHariBesar,
+                'alpha' => (int) ($pMeta['alpha'] ?? 0),
+                'dinas_luar' => (int) ($pMeta['dinas_luar'] ?? 0),
+                'cuti' => (int) ($pMeta['cuti'] ?? 0),
+            ];
+        })->unique(fn ($item) => "{$item['tahun']}-{$item['bulan']}")->values();
+    }
+
+    /**
+     * Ambil metadata ketidakhadiran bulanan opsional dari tabel `prestasi` per `tahun-bulan`.
+     */
+    private function loadPrestasiMetaByPeriod(int|string $pegawaiId): array
+    {
+        $byYm = [];
+        try {
+            $rows = DB::table('prestasi')
+                ->where('pegawai_id', $pegawaiId)
+                ->orderByDesc('id')
+                ->get();
+            foreach ($rows as $row) {
+                $tglStr = trim((string) ($row->tanggal ?? $row->created_at ?? ''));
+                $ts = $tglStr !== '' ? strtotime($tglStr) : false;
+                if (! $ts) {
+                    continue;
+                }
+                $ym = date('Y-n', $ts);
+                if (isset($byYm[$ym])) {
+                    continue;
+                }
+                $rawKet = trim((string) ($row->keterangan ?? ''));
+                if ($rawKet !== '' && str_starts_with($rawKet, '{')) {
+                    $decoded = json_decode($rawKet, true);
+                    if (is_array($decoded)) {
+                        $byYm[$ym] = $decoded;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        return $byYm;
+    }
+
+    /**
+     * Tentukan objek `summary` untuk endpoint absensi berdasarkan prioritas:
+     * 1) periode terbaru di `attendance`, 2) presensi harian `absensi_harian`, 3) ringkasan kosong bulan berjalan.
+     */
+    private function resolveAbsensiSummary(\Illuminate\Support\Collection $rekapBulanan, \Illuminate\Support\Collection $dailyRows): array
+    {
+        if ($rekapBulanan->isNotEmpty()) {
+            $latest = $rekapBulanan->first();
+
+            return [
+                'bulan_label' => $latest['bulan_label'],
+                'tahun' => $latest['tahun'],
+                'bulan' => $latest['bulan'],
+                'hari_kerja' => $latest['hari_kerja'],
+                'hadir' => $latest['hadir'],
+                'telat' => $latest['telat'],
+                'izin' => $latest['izin'],
+                'telat_a' => $latest['telat_a'],
+                'telat_b' => $latest['telat_b'],
+                'telat_c' => $latest['telat_c'],
+                'telat_d' => $latest['telat_d'],
+                'pulang_cepat' => $latest['pulang_cepat'],
+                'no_in_out' => $latest['no_in_out'],
+                'apel_hari_besar' => $latest['apel_hari_besar'],
+                'has_data' => true,
+                'sumber' => 'attendance',
+            ];
+        }
+
+        if ($dailyRows->isNotEmpty()) {
+            $firstDateStr = (string) ($dailyRows->first()->tanggal ?? '');
+            $ts = $firstDateStr !== '' ? strtotime($firstDateStr) : false;
+            $refTs = $ts ?: time();
+            $refYm = date('Y-m', $refTs);
+            $refYear = (int) date('Y', $refTs);
+            $refMonth = (int) date('n', $refTs);
+            $bulanNama = \App\Http\Controllers\AbsensiController::BULAN[$refMonth] ?? date('F', $refTs);
+
+            $monthRows = $dailyRows->filter(function ($r) use ($refYm) {
+                return str_starts_with((string) ($r->tanggal ?? ''), $refYm);
+            });
+
+            return [
+                'bulan_label' => "{$bulanNama} {$refYear}",
+                'tahun' => $refYear,
+                'bulan' => $refMonth,
+                'hari_kerja' => 0,
+                'hadir' => $monthRows->filter(fn ($r) => strtoupper((string) ($r->status ?? '')) === 'HADIR')->count(),
+                'telat' => $monthRows->filter(fn ($r) => strtoupper((string) ($r->status ?? '')) === 'TELAT')->count(),
+                'izin' => $monthRows->filter(fn ($r) => in_array(strtoupper((string) ($r->status ?? '')), ['IZIN', 'SAKIT', 'CUTI'], true))->count(),
+                'has_data' => true,
+                'sumber' => 'absensi_harian',
+            ];
+        }
+
+        $now = now();
+        $bulanNama = \App\Http\Controllers\AbsensiController::BULAN[(int) $now->month] ?? $now->translatedFormat('F');
+
+        return [
+            'bulan_label' => "{$bulanNama} {$now->year}",
+            'tahun' => (int) $now->year,
+            'bulan' => (int) $now->month,
+            'hari_kerja' => 0,
+            'hadir' => 0,
+            'telat' => 0,
+            'izin' => 0,
+            'has_data' => false,
+            'sumber' => null,
+        ];
     }
 
     /**
