@@ -282,14 +282,16 @@ class PengaduanController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'kategori' => 'required|string|in:Pelanggaran Administrasi,Pelanggaran Teknik,Umum',
+            'kategori' => 'required|string|in:Pelanggaran Administrasi,Pelanggaran Teknik',
             'judul' => 'required|string|max:150',
-            'deskripsi' => 'required|string',
+            'deskripsi' => 'required|string|min:30',
             'pihak_terlapor' => 'required|string|max:100',
             'nik_pelaku' => 'nullable|string|max:50',
             'jabatan_pelaku' => 'nullable|string|max:100',
             'anonim' => 'nullable|boolean',
             'foto_bukti.*' => 'nullable|file|mimes:jpg,jpeg,png,webp|max:5120',
+            'video_bukti.*' => 'nullable|file|mimes:mp4,mov,avi,mkv,webm,3gp|max:102400',
+            'voice_note.*' => 'nullable|file|mimes:mp3,wav,ogg,m4a,aac,webm|max:51200',
             'dokumen_pendukung.*' => 'nullable|file|mimes:pdf,doc,docx|max:10240',
         ]);
 
@@ -316,6 +318,22 @@ class PengaduanController extends Controller
                 }
             }
 
+            $videoBukti = [];
+            if ($request->hasFile('video_bukti')) {
+                foreach ($request->file('video_bukti') as $file) {
+                    $path = $file->store('pengaduan_video', 'public');
+                    $videoBukti[] = '/storage/' . $path;
+                }
+            }
+
+            $voiceNote = [];
+            if ($request->hasFile('voice_note')) {
+                foreach ($request->file('voice_note') as $file) {
+                    $path = $file->store('pengaduan_voice', 'public');
+                    $voiceNote[] = '/storage/' . $path;
+                }
+            }
+
             $dokumenPendukung = [];
             if ($request->hasFile('dokumen_pendukung')) {
                 foreach ($request->file('dokumen_pendukung') as $file) {
@@ -323,6 +341,8 @@ class PengaduanController extends Controller
                     $dokumenPendukung[] = '/storage/' . $path;
                 }
             }
+
+            $isAnonim = $request->boolean('anonim', false);
 
             $id = DB::table('pengaduan_pegawai')->insertGetId([
                 'nomor_pengaduan' => $nomorPengaduan,
@@ -337,8 +357,10 @@ class PengaduanController extends Controller
                 'pihak_terlapor' => trim($validated['pihak_terlapor']),
                 'nik_pelaku' => trim($validated['nik_pelaku'] ?? ''),
                 'jabatan_pelaku' => trim($validated['jabatan_pelaku'] ?? ''),
-                'anonim' => $request->boolean('anonim'),
+                'anonim' => $isAnonim,
                 'foto_bukti' => PgArrayHelper::encode($fotoBukti),
+                'video_bukti' => PgArrayHelper::encode($videoBukti),
+                'voice_note' => PgArrayHelper::encode($voiceNote),
                 'dokumen_pendukung' => PgArrayHelper::encode($dokumenPendukung),
                 'status' => 'menungguKadiv',
                 'created_at' => $now,
@@ -350,7 +372,7 @@ class PengaduanController extends Controller
                 'pengaduan_id' => $id,
                 'status' => 'menungguKadiv',
                 'status_lama' => null,
-                'oleh' => $request->boolean('anonim') ? 'Anonim' : $nama,
+                'oleh' => $isAnonim ? 'Anonim' : $nama,
                 'role' => 'pegawai',
                 'aksi' => 'Pengaduan dibuat',
                 'keterangan' => 'Pelaku diadukan: ' . trim($validated['pihak_terlapor']) .
@@ -907,25 +929,6 @@ class PengaduanController extends Controller
             'updated_at' => $now,
         ]);
 
-        if ($request->status === 'Selesai') {
-            DB::table('pengaduan_pegawai')->where('id', $task->pengaduan_id)->update([
-                'status' => 'menungguReviewKspi',
-                'hasil_investigasi' => $request->notes ?: 'Tugas investigasi diselesaikan oleh eksekutor.',
-                'updated_at' => $now,
-            ]);
-
-            DB::table('riwayat_status_pengaduan')->insert([
-                'pengaduan_id' => $task->pengaduan_id,
-                'status' => 'menungguReviewKspi',
-                'status_lama' => 'investigasiBerjalan',
-                'oleh' => $ctx['nama'],
-                'role' => $ctx['role'] ?: 'eksekutor',
-                'aksi' => 'Tugas investigasi diselesaikan oleh ' . $ctx['nama'],
-                'keterangan' => $request->notes,
-                'tanggal' => $now,
-            ]);
-        }
-
         return back()->with('success', "Status tugas berhasil diperbarui menjadi {$request->status}.");
     }
 
@@ -1075,8 +1078,11 @@ class PengaduanController extends Controller
             ]
         );
 
+        $isPkRound = ($savedRound['jenis_tahap'] ?? '') === 'peninjauan_kembali';
+        $targetStatus = $isPkRound ? 'menungguDirutTahap3' : 'menungguDirutTahap2';
+
         $update = [
-            'status' => 'menungguDirutTahap2',
+            'status' => $targetStatus,
             'kesimpulan_investigasi' => $request->kesimpulan_investigasi,
             'hasil_investigasi' => $request->hasil_investigasi,
             'surat_rekomendasi' => $request->surat_rekomendasi,
@@ -1101,7 +1107,6 @@ class PengaduanController extends Controller
             ]);
 
         $kesimpulanLabel = ($request->kesimpulan_investigasi === 'terbukti') ? 'TERBUKTI' : 'TIDAK TERBUKTI';
-        $isPkRound = ($savedRound['jenis_tahap'] ?? '') === 'peninjauan_kembali';
         $aksiLabel = $isPkRound
             ? "Menyelesaikan investigasi ulang / Peninjauan Kembali Putaran #{$savedRound['tahap_ke']} (Kesimpulan: {$kesimpulanLabel}) & mengirim ke Direktur Utama (Approval Tahap 3)"
             : "Menyelesaikan investigasi (Kesimpulan: {$kesimpulanLabel}) & menerbitkan Surat Rekomendasi langsung ke Direktur Utama";
@@ -1121,7 +1126,7 @@ class PengaduanController extends Controller
 
         DB::table('riwayat_status_pengaduan')->insert([
             'pengaduan_id' => $id,
-            'status' => 'menungguDirutTahap2',
+            'status' => $targetStatus,
             'status_lama' => $pengaduanBefore->status ?? 'investigasiBerjalan',
             'oleh' => $ctx['nama'],
             'role' => $roleExec,
@@ -1216,6 +1221,8 @@ class PengaduanController extends Controller
             return back()->with('error', 'Pengaduan tidak ditemukan.');
         }
 
+        $statusAsal = $pengaduan->status ?? 'menungguDirutTahap2';
+
         if ($keputusan === 'tinjau_ulang') {
             \App\Support\PengaduanInvestigasiHelper::snapshotExistingBeforeOverwrite($pengaduan);
 
@@ -1228,7 +1235,7 @@ class PengaduanController extends Controller
             DB::table('riwayat_status_pengaduan')->insert([
                 'pengaduan_id' => $id,
                 'status' => 'menungguPilihEksekutor',
-                'status_lama' => 'menungguDirutTahap2',
+                'status_lama' => $statusAsal,
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
                 'aksi' => 'Meminta peninjauan kembali, dikembalikan ke KSPI untuk menugaskan eksekutor ulang',
@@ -1260,7 +1267,7 @@ class PengaduanController extends Controller
             DB::table('riwayat_status_pengaduan')->insert([
                 'pengaduan_id' => $id,
                 'status' => 'arsip',
-                'status_lama' => 'menungguDirutTahap2',
+                'status_lama' => $statusAsal,
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
                 'aksi' => $prefixTahap . 'Menerima hasil investigasi: TIDAK TERBUKTI (Diarsipkan & nama baik terlapor dipulihkan)',
@@ -1283,7 +1290,7 @@ class PengaduanController extends Controller
             DB::table('riwayat_status_pengaduan')->insert([
                 'pengaduan_id' => $id,
                 'status' => 'menungguSdm',
-                'status_lama' => 'menungguDirutTahap2',
+                'status_lama' => $statusAsal,
                 'oleh' => $ctx['nama'],
                 'role' => 'direktur',
                 'aksi' => $prefixTahap . 'Menerima hasil investigasi: TERBUKTI (Diteruskan ke SDM untuk Surat Putusan Sanksi)',

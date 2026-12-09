@@ -78,13 +78,21 @@ class SanksiController extends Controller
             $skMap = \Illuminate\Support\Facades\DB::table('sk_sanksi')->get()->keyBy('id');
         } catch (\Throwable $e) {}
 
+        $pengaduanMap = collect();
+        try {
+            $pengaduanMap = \Illuminate\Support\Facades\DB::table('pengaduan_pegawai')
+                ->select('id', 'nomor_pengaduan', 'judul')
+                ->get()
+                ->keyBy('id');
+        } catch (\Throwable $e) {}
+
         $bulanIndo = [
             'januari' => 1, 'februari' => 2, 'maret' => 3, 'april' => 4,
             'mei' => 5, 'juni' => 6, 'juli' => 7, 'agustus' => 8,
             'september' => 9, 'oktober' => 10, 'november' => 11, 'desember' => 12
         ];
 
-        return collect($rows)->map(function ($row) use ($pegMap, $pegNikMap, $skMap, $bulanIndo) {
+        return collect($rows)->map(function ($row) use ($pegMap, $pegNikMap, $skMap, $pengaduanMap, $bulanIndo) {
             $row = (array) $row;
             $pegId = $row['pegawai_id'] ?? null;
             $p = $pegMap->get($pegId) ?: ($pegNikMap->get($row['nik'] ?? '') ?: $this->pegawaiById($pegId));
@@ -148,6 +156,18 @@ class SanksiController extends Controller
             $nomorSk = $sk?->nomor_sk ?? '-';
             $keterangan = $row['keterangan'] ?? ($row['ket_sanksi'] ?? ($sk?->ringkasan_pelanggaran ?? '-'));
 
+            // Penanda asal/sumber sanksi: Dari Pengaduan vs Di Luar Pengaduan
+            $isDariPengaduan = ! empty($skId)
+                || ($sk && ! empty($sk->pengaduan_id))
+                || (bool) preg_match('/\bPGD-\d+/i', (string) $keterangan);
+
+            $pengaduanId = $sk?->pengaduan_id ?? null;
+            $pgRow = $pengaduanId ? $pengaduanMap->get($pengaduanId) : null;
+            $nomorPengaduan = $pgRow->nomor_pengaduan ?? null;
+            if (! $nomorPengaduan && preg_match('/\b(PGD-[A-Za-z0-9-]+)\b/i', (string) $keterangan, $mPg)) {
+                $nomorPengaduan = strtoupper($mPg[1]);
+            }
+
             $row['nik'] = $nik;
             $row['formatted_nik'] = $formattedNik;
             $row['nama'] = $nama;
@@ -158,6 +178,11 @@ class SanksiController extends Controller
             $row['jenis_sanksi'] = $jenisSanksi;
             $row['tingkat'] = $tingkat;
             $row['nomor_sk'] = $nomorSk;
+            $row['pengaduan_id'] = $pengaduanId;
+            $row['nomor_pengaduan'] = $nomorPengaduan;
+            $row['is_dari_pengaduan'] = $isDariPengaduan;
+            $row['sumber'] = $isDariPengaduan ? 'pengaduan' : 'non_pengaduan';
+            $row['sumber_label'] = $isDariPengaduan ? 'Dari Pengaduan' : 'Di Luar Pengaduan';
             $row['keterangan'] = $keterangan;
             $row['potongan_persen'] = $potPersen;
             $row['tanggal'] = $rawDate;
@@ -179,10 +204,11 @@ class SanksiController extends Controller
         $bulan = $request->get('bulan', 'all');
         $unitKerja = $request->get('unit_kerja', 'all');
         $nik = $request->get('nik', 'all');
+        $sumber = $request->get('sumber', 'all');
 
         $allSanksi = collect($this->withPegawai($this->all()));
 
-        $filtered = $allSanksi->filter(function ($item) use ($tahun, $bulan, $unitKerja, $nik) {
+        $filtered = $allSanksi->filter(function ($item) use ($tahun, $bulan, $unitKerja, $nik, $sumber) {
             if ($tahun !== 'all' && !empty($tahun)) {
                 if ((int)$item['tahun_num'] !== (int)$tahun) {
                     return false;
@@ -203,6 +229,12 @@ class SanksiController extends Controller
                     return false;
                 }
             }
+            if ($sumber === 'pengaduan' && empty($item['is_dari_pengaduan'])) {
+                return false;
+            }
+            if ($sumber === 'non_pengaduan' && !empty($item['is_dari_pengaduan'])) {
+                return false;
+            }
             return true;
         })->sortByDesc('tanggal')->values();
 
@@ -211,6 +243,8 @@ class SanksiController extends Controller
         $totalRingan = $filtered->where('tingkat', 'Ringan')->count();
         $totalSedang = $filtered->where('tingkat', 'Sedang')->count();
         $totalBerat  = $filtered->where('tingkat', 'Berat')->count();
+        $totalDariPengaduan = $filtered->where('is_dari_pengaduan', true)->count();
+        $totalNonPengaduan  = $filtered->where('is_dari_pengaduan', false)->count();
 
         // Daftar unit kerja unik untuk dropdown filter
         $unitKerjaList = collect(app(PegawaiController::class)->all())
@@ -229,23 +263,38 @@ class SanksiController extends Controller
             'bulan',
             'unitKerja',
             'nik',
+            'sumber',
             'totalSanksi',
             'totalRingan',
             'totalSedang',
             'totalBerat',
+            'totalDariPengaduan',
+            'totalNonPengaduan',
             'unitKerjaList',
             'pegawaiList',
             'pejabatTtd'
         );
     }
 
-    public function index()
+    public function index(Request $request)
     {
-        $sanksi = collect($this->withPegawai($this->all()))
-            ->sortByDesc('tanggal')
-            ->values();
+        $sumber = $request->get('sumber', 'all');
+        $all = collect($this->withPegawai($this->all()))->sortByDesc('tanggal');
+        $countAll = $all->count();
+        $countPengaduan = $all->where('is_dari_pengaduan', true)->count();
+        $countNonPengaduan = $all->where('is_dari_pengaduan', false)->count();
 
-        return view('sanksi.index', compact('sanksi'));
+        $sanksi = $all->filter(function ($item) use ($sumber) {
+            if ($sumber === 'pengaduan') {
+                return ! empty($item['is_dari_pengaduan']);
+            }
+            if ($sumber === 'non_pengaduan') {
+                return empty($item['is_dari_pengaduan']);
+            }
+            return true;
+        })->values();
+
+        return view('sanksi.index', compact('sanksi', 'sumber', 'countAll', 'countPengaduan', 'countNonPengaduan'));
     }
 
     /**

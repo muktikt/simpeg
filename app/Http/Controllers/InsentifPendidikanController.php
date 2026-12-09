@@ -158,65 +158,158 @@ class InsentifPendidikanController extends Controller
         ]);
     }
 
-    public function hitungInsentifJson(string $nik)
+    public function hitungInsentifJson(Request $request, string $nik)
     {
-        $pegawai = collect($this->pegawaiList())->first(fn($p) => (string)$p['nik'] === $nik || (string)($p['id'] ?? '') === $nik);
+        $pegawai = collect($this->pegawaiList())->first(fn($p) =>
+            (string) ($p['nik'] ?? '') === $nik
+            || (string) ($p['id'] ?? '') === $nik
+            || (string) ($p['db_id'] ?? '') === $nik
+        );
         if (! $pegawai) {
             return response()->json(['success' => false, 'message' => 'Pegawai tidak ditemukan.'], 404);
         }
 
-        $dbPegId = $this->getPegawaiDbId($nik, $pegawai['id'] ?? null);
+        $dbPegId = $this->getPegawaiDbId(
+            (string) ($pegawai['nik'] ?? $nik),
+            $pegawai['db_id'] ?? ($pegawai['id'] ?? null)
+        );
 
         $latestGaji = null;
+        $sumberData = null;
+        $periodeSumber = null;
+        $reqBulan = $request->filled('bulan') ? (int) $request->query('bulan') : null;
+        $reqTahun = $request->filled('tahun') ? (int) $request->query('tahun') : null;
+
         if ($dbPegId) {
             try {
-                $latestGaji = DB::table('gaji_proses')
+                if ($reqBulan && $reqTahun) {
+                    $latestGaji = DB::table('payroll')
+                        ->where('pegawai_id', $dbPegId)
+                        ->where('bulan', $reqBulan)
+                        ->where('tahun', $reqTahun)
+                        ->orderByDesc('id')
+                        ->first();
+                }
+
+                if (! $latestGaji) {
+                    $latestGaji = DB::table('payroll')
+                        ->where('pegawai_id', $dbPegId)
+                        ->orderByDesc('tahun')
+                        ->orderByDesc('bulan')
+                        ->orderByDesc('id')
+                        ->first();
+                }
+
+                if ($latestGaji) {
+                    $sumberData = 'payroll';
+                    $bNum = (int) ($latestGaji->bulan ?? 0);
+                    $tNum = (int) ($latestGaji->tahun ?? 0);
+                    $bLabel = strtoupper(AbsensiController::BULAN[$bNum] ?? '');
+                    $periodeSumber = trim($bLabel . ' ' . ($tNum > 0 ? $tNum : ''));
+                }
+            } catch (\Throwable $e) {
+                Log::warning('InsentifPendidikan payroll lookup failed: ' . $e->getMessage());
+            }
+
+            if (! $latestGaji) {
+                try {
+                    $latestInsentif = DB::table('insentif')
+                        ->where('pegawai_id', $dbPegId)
+                        ->orderByDesc('id')
+                        ->first();
+
+                    if ($latestInsentif) {
+                        $latestGaji = $latestInsentif;
+                        $sumberData = 'insentif';
+                        $periodeSumber = (string) ($latestInsentif->periode ?? '');
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('InsentifPendidikan insentif fallback lookup failed: ' . $e->getMessage());
+                }
+            }
+        }
+
+        $lemburVal = (int) round((float) ($latestGaji->lembur ?? 0));
+        if ($lemburVal <= 0 && $dbPegId) {
+            $targetTahun = $reqTahun ?: (int) ($latestGaji->tahun ?? now()->year);
+            $targetBulan = $reqBulan ?: (int) ($latestGaji->bulan ?? now()->month);
+            $prefix = sprintf('%04d-%02d', $targetTahun, $targetBulan);
+            $monthPadded = str_pad((string) $targetBulan, 2, '0', STR_PAD_LEFT);
+
+            try {
+                $pRow = DB::table('prestasi')
                     ->where('pegawai_id', $dbPegId)
+                    ->where(function ($q) use ($prefix, $targetTahun, $targetBulan, $monthPadded) {
+                        $q->where('tanggal', 'like', "{$prefix}%")
+                          ->orWhere('tanggal', 'like', "%{$targetTahun}-{$monthPadded}-%")
+                          ->orWhere('tanggal', 'like', "%{$targetTahun}-{$targetBulan}-%");
+                    })
                     ->orderByDesc('id')
                     ->first();
-            } catch (\Throwable $e) {}
+
+                if ($pRow) {
+                    $meta = json_decode($pRow->keterangan ?? '{}', true) ?: [];
+                    $jamLembur = (float) ($meta['jam_lembur'] ?? ($pRow->jam_lembur ?? 0));
+                    $lemburVal = (int) round((float) ($meta['nominal_lembur'] ?? ($jamLembur * PrestasiController::RATE_LEMBUR_PER_JAM)));
+                } else {
+                    $bulanNama = AbsensiController::BULAN[$targetBulan] ?? '';
+                    if ($bulanNama !== '') {
+                        $lRow = DB::table('lembur')
+                            ->where('pegawai_id', $dbPegId)
+                            ->whereRaw('LOWER(bulan) LIKE ?', ['%' . strtolower("{$bulanNama} {$targetTahun}") . '%'])
+                            ->orderByDesc('id')
+                            ->first();
+                        if ($lRow) {
+                            $lemburVal = (int) round((float) ($lRow->uang_lembur ?? 0));
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+            }
         }
 
         $data = [
-            'insentif_jabatan'            => (int) ($latestGaji->tunjangan_jabatan ?? 0),
-            'insentif_prestasi'           => (int) ($latestGaji->tunjangan_prestasi ?? 0),
-            'insentif_transportasi'       => (int) ($latestGaji->tunjangan_transportasi ?? 0),
-            'insentif_pangan'             => (int) ($latestGaji->tunjangan_pangan ?? 0),
-            'insentif_bpjs_kesehatan'     => (int) ($latestGaji->tunjangan_bpjs_kesehatan ?? 0),
-            'insentif_perumahan'          => (int) ($latestGaji->tunjangan_perumahan ?? 0),
-            'insentif_bpjs_tenaga_kerja'  => (int) ($latestGaji->tunjangan_bpjs_tenaga_kerja ?? 0),
-            'insentif_perusahaan'         => (int) ($latestGaji->tunjangan_perusahaan ?? 0),
-            'lembur'                      => (int) ($latestGaji->lembur ?? 0),
-            'insentif_pajak'              => (int) ($latestGaji->tunjangan_pajak ?? 0),
-            'insentif_air_minum'          => (int) ($latestGaji->tunjangan_air_minum ?? 0),
-            'insentif_komunikasi'         => (int) ($latestGaji->tunjangan_komunikasi ?? 0),
+            'insentif_jabatan'            => (int) round((float) ($latestGaji->tunjangan_jabatan ?? $latestGaji->insentif_jabatan ?? 0)),
+            'insentif_prestasi'           => (int) round((float) ($latestGaji->tunjangan_prestasi ?? $latestGaji->insentif_prestasi ?? 0)),
+            'insentif_transportasi'       => (int) round((float) ($latestGaji->tunjangan_transportasi ?? $latestGaji->tunjangan_transport ?? $latestGaji->insentif_transportasi ?? 0)),
+            'insentif_pangan'             => (int) round((float) ($latestGaji->tunjangan_pangan ?? $latestGaji->insentif_pangan ?? 0)),
+            'insentif_bpjs_kesehatan'     => (int) round((float) ($latestGaji->tunjangan_bpjs_kesehatan ?? $latestGaji->tunjangan_bpjskes ?? $latestGaji->insentif_bpjs_kesehatan ?? 0)),
+            'insentif_perumahan'          => (int) round((float) ($latestGaji->tunjangan_perumahan ?? $latestGaji->insentif_perumahan ?? 0)),
+            'insentif_bpjs_tenaga_kerja'  => (int) round((float) ($latestGaji->tunjangan_bpjs_tenaga_kerja ?? $latestGaji->tunjangan_bpjstk ?? $latestGaji->insentif_bpjs_tenaga_kerja ?? 0)),
+            'insentif_perusahaan'         => (int) round((float) ($latestGaji->tunjangan_perusahaan ?? $latestGaji->insentif_perusahaan ?? 0)),
+            'lembur'                      => $lemburVal,
+            'insentif_pajak'              => (int) round((float) ($latestGaji->tunjangan_pajak ?? $latestGaji->insentif_pajak ?? 0)),
+            'insentif_air_minum'          => (int) round((float) ($latestGaji->tunjangan_air_minum ?? $latestGaji->tunjangan_airminum ?? $latestGaji->insentif_air_minum ?? 0)),
+            'insentif_komunikasi'         => (int) round((float) ($latestGaji->tunjangan_komunikasi ?? $latestGaji->insentif_komunikasi ?? 0)),
 
-            'potongan_sanksi_perusahaan'  => (int) ($latestGaji->potongan_sanksi_perusahaan ?? 0),
-            'potongan_pmi_lain'           => (int) ($latestGaji->potongan_trandist_pmi_lain ?? ($latestGaji->potongan_lain ?? 0)),
-            'potongan_dapenma'            => (int) ($latestGaji->potongan_dapenma ?? 0),
-            'potongan_bpjs_tenaga_kerja'  => (int) ($latestGaji->potongan_bpjs_tenaga_kerja ?? 0),
-            'potongan_perumahan'          => (int) ($latestGaji->potongan_perumahan ?? 0),
-            'potongan_insentif_perusahaan'=> (int) ($latestGaji->potongan_tunjangan_perusahaan ?? 0),
-            'potongan_korpri'             => (int) ($latestGaji->potongan_korpri ?? 0),
-            'potongan_pajak'              => (int) ($latestGaji->potongan_pajak ?? 0),
-            'potongan_bpjs_kesehatan'     => (int) ($latestGaji->potongan_bpjs_kesehatan ?? 0),
+            'potongan_sanksi_perusahaan'  => (int) round((float) ($latestGaji->potongan_sanksi_perusahaan ?? $latestGaji->potongan_sanksi ?? 0)),
+            'potongan_pmi_lain'           => (int) round((float) ($latestGaji->potongan_trandist_pmi_lain ?? $latestGaji->potongan_pmi_lain ?? $latestGaji->potongan_lain ?? 0)),
+            'potongan_dapenma'            => (int) round((float) ($latestGaji->potongan_dapenma ?? 0)),
+            'potongan_bpjs_tenaga_kerja'  => (int) round((float) ($latestGaji->potongan_bpjs_tenaga_kerja ?? $latestGaji->potongan_bpjstk ?? 0)),
+            'potongan_perumahan'          => (int) round((float) ($latestGaji->potongan_perumahan ?? 0)),
+            'potongan_insentif_perusahaan'=> (int) round((float) ($latestGaji->potongan_tunjangan_perusahaan ?? $latestGaji->potongan_insentif_perusahaan ?? $latestGaji->potongan_tperusahaan ?? 0)),
+            'potongan_korpri'             => (int) round((float) ($latestGaji->potongan_korpri ?? 0)),
+            'potongan_pajak'              => (int) round((float) ($latestGaji->potongan_pajak ?? 0)),
+            'potongan_bpjs_kesehatan'     => (int) round((float) ($latestGaji->potongan_bpjs_kesehatan ?? $latestGaji->potongan_bpjskes ?? 0)),
 
-            'potongan_koperasi'           => (int) ($latestGaji->potongan_koperasi ?? 0),
-            'potongan_darma_wanita'       => (int) ($latestGaji->potongan_darma_wanita ?? ($latestGaji->potongan_darmawanita ?? 0)),
-            'potongan_rekening_air_minum' => (int) ($latestGaji->potongan_rekening_air_minum ?? ($latestGaji->potongan_ledeng ?? 0)),
-            'potongan_kas'                => (int) ($latestGaji->potongan_kas ?? 0),
-            'potongan_bank_bjb'           => (int) ($latestGaji->potongan_bank_bjb ?? ($latestGaji->potongan_bjb ?? 0)),
-            'potongan_bank_bjbs'          => (int) ($latestGaji->potongan_bank_bjbs ?? ($latestGaji->potongan_bjbs ?? 0)),
-            'potongan_bank_btn'           => (int) ($latestGaji->potongan_bank_btn ?? ($latestGaji->potongan_btn ?? 0)),
-            'potongan_bank_bpr'           => (int) ($latestGaji->potongan_bank_bpr ?? ($latestGaji->potongan_bpr ?? 0)),
-            'potongan_asuransi'           => (int) ($latestGaji->potongan_asuransi ?? 0),
-            'potongan_zakat_profesi'      => (int) ($latestGaji->potongan_zakat_profesi ?? ($latestGaji->potongan_zakat ?? 0)),
+            'potongan_koperasi'           => (int) round((float) ($latestGaji->potongan_koperasi ?? 0)),
+            'potongan_darma_wanita'       => (int) round((float) ($latestGaji->potongan_darma_wanita ?? $latestGaji->potongan_darmawanita ?? 0)),
+            'potongan_rekening_air_minum' => (int) round((float) ($latestGaji->potongan_rekening_air_minum ?? $latestGaji->potongan_ledeng ?? 0)),
+            'potongan_kas'                => (int) round((float) ($latestGaji->potongan_kas ?? 0)),
+            'potongan_bank_bjb'           => (int) round((float) ($latestGaji->potongan_bank_bjb ?? $latestGaji->potongan_bjb ?? 0)),
+            'potongan_bank_bjbs'          => (int) round((float) ($latestGaji->potongan_bank_bjbs ?? $latestGaji->potongan_bjbs ?? 0)),
+            'potongan_bank_btn'           => (int) round((float) ($latestGaji->potongan_bank_btn ?? $latestGaji->potongan_btn ?? 0)),
+            'potongan_bank_bpr'           => (int) round((float) ($latestGaji->potongan_bank_bpr ?? $latestGaji->potongan_bpr ?? 0)),
+            'potongan_asuransi'           => (int) round((float) ($latestGaji->potongan_asuransi ?? 0)),
+            'potongan_zakat_profesi'      => (int) round((float) ($latestGaji->potongan_zakat_profesi ?? $latestGaji->potongan_zakat ?? 0)),
         ];
 
         return response()->json([
-            'success' => true,
-            'pegawai' => $pegawai,
-            'values'  => $data,
+            'success'        => true,
+            'pegawai'        => $pegawai,
+            'source'         => $sumberData,
+            'periode_sumber' => $periodeSumber,
+            'values'         => $data,
         ]);
     }
 

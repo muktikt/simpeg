@@ -132,6 +132,16 @@
 .badge-tingkat-ringan { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
 .badge-tingkat-sedang { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
 .badge-tingkat-berat  { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+.badge-sumber {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.badge-sumber-pengaduan { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.badge-sumber-non       { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
 </style>
 @endpush
 
@@ -146,12 +156,12 @@
             </p>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <a href="{{ route('sanksi.cetak-all', ['tahun' => $tahun, 'bulan' => $bulan, 'unit_kerja' => $unitKerja, 'nik' => $nik]) }}" target="_blank" class="btn-action-cetak">
+            <a href="{{ route('sanksi.cetak-all', ['tahun' => $tahun, 'bulan' => $bulan, 'unit_kerja' => $unitKerja, 'nik' => $nik, 'sumber' => $sumber ?? 'all']) }}" target="_blank" class="btn-action-cetak">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><path d="M6 18h12v4H6z"/><rect x="4" y="9" width="16" height="9" rx="1"/></svg>
                 Cetak Rekapitulasi Keseluruhan (A4)
             </a>
             @if ($nik !== 'all' && !empty($nik))
-                <a href="{{ route('sanksi.cetak-pegawai', ['nik' => $nik, 'tahun' => $tahun]) }}" target="_blank" class="btn-action-cetak-blue">
+                <a href="{{ route('sanksi.cetak-pegawai', ['nik' => $nik, 'tahun' => $tahun, 'sumber' => $sumber ?? 'all']) }}" target="_blank" class="btn-action-cetak-blue">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
                     Cetak Riwayat Pegawai Ini
                 </a>
@@ -165,7 +175,7 @@
     <div class="kpi-card primary">
         <div class="kpi-title">Total Kasus Sanksi</div>
         <div class="kpi-value" style="color:#4f46e5;">{{ number_format($totalSanksi, 0, ',', '.') }} <span style="font-size:14px; font-weight:500; color:#64748b;">Kasus</span></div>
-        <div class="kpi-sub">Periode Tahun {{ $tahun === 'all' || empty($tahun) ? 'Semua Tahun' : $tahun }}</div>
+        <div class="kpi-sub">Pengaduan: <strong>{{ $totalDariPengaduan ?? 0 }}</strong> &bull; Di Luar Pengaduan: <strong>{{ $totalNonPengaduan ?? 0 }}</strong></div>
     </div>
 
     <div class="kpi-card info">
@@ -234,6 +244,15 @@
             </select>
         </div>
 
+        <div class="filter-group">
+            <label for="sumber">Sumber Sanksi</label>
+            <select name="sumber" id="sumber" style="min-width: 185px;">
+                <option value="all" @selected(($sumber ?? 'all') === 'all')>-- SEMUA SUMBER --</option>
+                <option value="pengaduan" @selected(($sumber ?? 'all') === 'pengaduan')>Dari Pengaduan (SK)</option>
+                <option value="non_pengaduan" @selected(($sumber ?? 'all') === 'non_pengaduan')>Di Luar Pengaduan</option>
+            </select>
+        </div>
+
         <button type="submit" class="btn-filter">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             Terapkan Filter
@@ -243,7 +262,8 @@
                 (int)$tahun !== (int)now()->year ||
                 (string)$bulan !== 'all' ||
                 $unitKerja !== 'all' ||
-                (!empty($nik) && $nik !== 'all')
+                (!empty($nik) && $nik !== 'all') ||
+                (($sumber ?? 'all') !== 'all')
             );
         @endphp
         <a id="btn-reset-sanksi" href="{{ route('sanksi.laporan') }}" class="btn btn-outline" style="height:38px; padding:0 12px; font-size:13px; color:#DC2626; border-color:#FECACA; display:{{ $hasCustomSanksi ? 'inline-flex' : 'none' }}; align-items:center;">Reset</a>
@@ -262,6 +282,7 @@
                     <th>Nama Pegawai</th>
                     <th>Unit Kerja</th>
                     <th>Jabatan</th>
+                    <th>Sumber Sanksi</th>
                     <th>Tingkat / Jenis Sanksi</th>
                     <th>Keterangan / Nomor SK</th>
                     <th style="text-align:center;">Pot (%)</th>
@@ -277,6 +298,7 @@
                             'Berat'  => 'badge-tingkat-berat',
                             default  => 'badge-tingkat-sedang',
                         };
+                        $dariPengaduan = !empty($s['is_dari_pengaduan']);
                     @endphp
                     <tr>
                         <td style="text-align:center; color:#64748b; font-weight:600;">{{ $idx + 1 }}</td>
@@ -291,6 +313,14 @@
                         <td>{{ $s['unit_kerja'] }}</td>
                         <td>{{ $s['jabatan'] }}</td>
                         <td>
+                            <span class="badge-sumber {{ $dariPengaduan ? 'badge-sumber-pengaduan' : 'badge-sumber-non' }}">
+                                {{ $s['sumber_label'] ?? ($dariPengaduan ? 'Dari Pengaduan' : 'Di Luar Pengaduan') }}
+                            </span>
+                            @if ($dariPengaduan && !empty($s['nomor_pengaduan']))
+                                <div style="font-size:11px; color:#64748b; margin-top:2px;">{{ $s['nomor_pengaduan'] }}</div>
+                            @endif
+                        </td>
+                        <td>
                             <span class="badge-tingkat {{ $tingkatClass }}">{{ $s['tingkat'] }}</span>
                             <div style="font-weight:600; margin-top:2px;">{{ $s['jenis_sanksi'] }}</div>
                         </td>
@@ -304,14 +334,14 @@
                             {{ $s['potongan_persen'] > 0 ? $s['potongan_persen'] . '%' : '-' }}
                         </td>
                         <td style="text-align:center; white-space:nowrap;">
-                            <a href="{{ route('sanksi.cetak-pegawai', ['nik' => $s['nik'], 'tahun' => $tahun]) }}" target="_blank" class="btn btn-sm btn-outline" style="padding:4px 8px; font-size:11.5px;">
+                            <a href="{{ route('sanksi.cetak-pegawai', ['nik' => $s['nik'], 'tahun' => $tahun, 'sumber' => $sumber ?? 'all']) }}" target="_blank" class="btn btn-sm btn-outline" style="padding:4px 8px; font-size:11.5px;">
                                 Cetak Kartu
                             </a>
                         </td>
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="10">
+                        <td colspan="11">
                             <div class="table-empty">Tidak ada data sanksi disiplin pegawai untuk filter ini.</div>
                         </td>
                     </tr>
@@ -335,8 +365,9 @@ document.addEventListener('DOMContentLoaded', function() {
             var bl = form.querySelector('[name="bulan"]')?.value || 'all';
             var uk = form.querySelector('[name="unit_kerja"]')?.value || 'all';
             var nk = form.querySelector('[name="nik"]')?.value || 'all';
+            var sb = form.querySelector('[name="sumber"]')?.value || 'all';
 
-            var isChanged = (th != defTahun) || (bl !== 'all') || (uk !== 'all') || (nk !== 'all' && nk !== '');
+            var isChanged = (th != defTahun) || (bl !== 'all') || (uk !== 'all') || (nk !== 'all' && nk !== '') || (sb !== 'all');
             btnReset.style.display = isChanged ? 'inline-flex' : 'none';
         }
 

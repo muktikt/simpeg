@@ -255,18 +255,20 @@
             <thead>
                 <tr>
                     <th style="width: 3%;">NO.</th>
-                    <th style="width: 10%;">BULAN SANKSI</th>
+                    <th style="width: 9%;">BULAN SANKSI</th>
                     <th style="width: 8%;">NIK</th>
-                    <th style="width: 15%;">NAMA</th>
-                    <th style="width: 15%;">UNIT KERJA</th>
-                    <th style="width: 14%;">JABATAN</th>
-                    <th style="width: 12%;">JENIS SANKSI</th>
-                    <th style="width: 18%;">KETERANGAN SANKSI</th>
+                    <th style="width: 14%;">NAMA</th>
+                    <th style="width: 13%;">UNIT KERJA</th>
+                    <th style="width: 12%;">JABATAN</th>
+                    <th style="width: 10%;">SUMBER</th>
+                    <th style="width: 11%;">JENIS SANKSI</th>
+                    <th style="width: 15%;">KETERANGAN SANKSI</th>
                     <th style="width: 5%;">POT %</th>
                 </tr>
             </thead>
             <tbody>
                 @forelse ($filtered as $idx => $s)
+                    @php $dariPengaduan = !empty($s['is_dari_pengaduan']); @endphp
                     <tr>
                         <td class="col-num">{{ $idx + 1 }}</td>
                         <td class="col-bulan">{{ strtoupper($s['bulan_teks']) }}</td>
@@ -274,6 +276,12 @@
                         <td class="col-nama">{{ $s['nama_lengkap'] }}</td>
                         <td class="col-unit">{{ $s['unit_kerja'] }}</td>
                         <td class="col-jabatan">{{ $s['jabatan'] }}</td>
+                        <td class="col-num" style="font-size:8px; font-weight:bold; color:{{ $dariPengaduan ? '#b91c1c' : '#334155' }};">
+                            {{ $dariPengaduan ? 'DARI PENGADUAN' : 'DI LUAR PENGADUAN' }}
+                            @if ($dariPengaduan && !empty($s['nomor_pengaduan']))
+                                <div style="font-size:7.5px; font-weight:normal; color:#475569;">{{ $s['nomor_pengaduan'] }}</div>
+                            @endif
+                        </td>
                         <td class="col-jenis">
                             <strong>{{ $s['jenis_sanksi'] }}</strong>
                             <div style="font-size:8px; color:#64748b;">(Tingkat {{ $s['tingkat'] }})</div>
@@ -290,7 +298,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="9" style="text-align:center; padding:20px; color:#64748b; font-style:italic;">
+                        <td colspan="10" style="text-align:center; padding:20px; color:#64748b; font-style:italic;">
                             Tidak ada rekaman sanksi pegawai pada periode tahun ini.
                         </td>
                     </tr>

@@ -7,7 +7,6 @@
             <select id="kategori" name="kategori" required style="width:100%; border:1px solid var(--border); border-radius:6px; padding:9px 12px; font-family:inherit;">
                 <option value="Pelanggaran Administrasi">Pelanggaran Administrasi (Divisi Administrasi)</option>
                 <option value="Pelanggaran Teknik">Pelanggaran Teknik (Divisi Teknik)</option>
-                <option value="Umum">Umum</option>
             </select>
         </div>
     </div>
@@ -67,9 +66,12 @@
     </div>
 
     <div class="field" style="margin-bottom:12px;">
-        <label for="deskripsi" style="font-weight:600; font-size:13px; display:block; margin-bottom:4px;">Detail Kronologi Pengaduan *</label>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label for="deskripsi" style="font-weight:600; font-size:13px; margin:0;">Detail Kronologi Pengaduan *</label>
+            <span id="deskripsi-counter" style="font-size:11.5px; color:#64748b;">0 / min 30 karakter</span>
+        </div>
         <div class="input-wrap">
-            <textarea id="deskripsi" name="deskripsi" rows="4" required placeholder="Jelaskan secara rinci kronologi kejadian, waktu, tempat, dan fakta-fakta terkait..." style="width:100%; border:1px solid var(--border); border-radius:6px; padding:10px 12px; font-family:inherit;"></textarea>
+            <textarea id="deskripsi" name="deskripsi" rows="4" required minlength="30" oninput="updateDeskripsiCounter(this.value)" placeholder="Jelaskan secara rinci kronologi kejadian, waktu, tempat, dan fakta-fakta terkait (minimal 30 karakter)..." style="width:100%; border:1px solid var(--border); border-radius:6px; padding:10px 12px; font-family:inherit;"></textarea>
         </div>
     </div>
 
@@ -77,28 +79,39 @@
         <div class="field" style="display:flex; flex-direction:column;">
             <label for="foto_bukti" style="font-weight:600; font-size:12.5px; display:flex; flex-direction:column; justify-content:flex-end; min-height:36px; margin-bottom:6px; line-height:1.25;">
                 <span>Foto Bukti</span>
-                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(Maks 5MB)</span>
+                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(JPG/PNG, Maks 5MB)</span>
             </label>
             <div class="input-wrap" style="width:100%;">
                 <input type="file" id="foto_bukti" name="foto_bukti[]" multiple accept="image/*" style="width:100%; font-size:11.5px; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc; box-sizing:border-box; height:38px; cursor:pointer;">
             </div>
         </div>
         <div class="field" style="display:flex; flex-direction:column;">
+            <label for="video_bukti" style="font-weight:600; font-size:12.5px; display:flex; flex-direction:column; justify-content:flex-end; min-height:36px; margin-bottom:6px; line-height:1.25;">
+                <span>Video Bukti</span>
+                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(MP4/MOV/MKV, Maks 100MB)</span>
+            </label>
+            <div class="input-wrap" style="width:100%;">
+                <input type="file" id="video_bukti" name="video_bukti[]" multiple accept="video/*" style="width:100%; font-size:11.5px; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc; box-sizing:border-box; height:38px; cursor:pointer;">
+            </div>
+        </div>
+        <div class="field" style="display:flex; flex-direction:column;">
+            <label for="voice_note" style="font-weight:600; font-size:12.5px; display:flex; flex-direction:column; justify-content:flex-end; min-height:36px; margin-bottom:6px; line-height:1.25;">
+                <span>Rekaman Suara / Voice Note</span>
+                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(MP3/WAV/M4A, Maks 50MB)</span>
+            </label>
+            <div class="input-wrap" style="width:100%;">
+                <input type="file" id="voice_note" name="voice_note[]" multiple accept="audio/*" style="width:100%; font-size:11.5px; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc; box-sizing:border-box; height:38px; cursor:pointer;">
+            </div>
+        </div>
+        <div class="field" style="display:flex; flex-direction:column;">
             <label for="dokumen_pendukung" style="font-weight:600; font-size:12.5px; display:flex; flex-direction:column; justify-content:flex-end; min-height:36px; margin-bottom:6px; line-height:1.25;">
                 <span>Dokumen PDF/Word</span>
-                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(Maks 10MB)</span>
+                <span style="font-size:11px; font-weight:400; color:var(--text-muted);">(PDF/DOC/DOCX, Maks 10MB)</span>
             </label>
             <div class="input-wrap" style="width:100%;">
                 <input type="file" id="dokumen_pendukung" name="dokumen_pendukung[]" multiple accept=".pdf,.doc,.docx" style="width:100%; font-size:11.5px; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:#f8fafc; box-sizing:border-box; height:38px; cursor:pointer;">
             </div>
         </div>
-    </div>
-
-    <div style="background:#f8fafc; border:1px solid #e2e8f0; padding:10px 12px; border-radius:6px; margin-bottom:16px; display:flex; align-items:center; gap:8px;">
-        <input type="checkbox" id="anonim" name="anonim" value="1" style="width:16px; height:16px; cursor:pointer;">
-        <label for="anonim" style="font-size:13px; font-weight:600; color:#334155; cursor:pointer;">
-            Kirim sebagai Pelapor Anonim (Rahasiakan Identitas Saya)
-        </label>
     </div>
 
     <button type="submit" class="btn-submit" style="width:100%; padding:11px; background:#0d2c6e; color:#fff; border:none; border-radius:8px; font-weight:700; font-size:14px; cursor:pointer;">
@@ -203,6 +216,15 @@ function pilihPegawai(nama, nik, jabatan, unit) {
     }
 
     tutupModalPilihPegawai();
+}
+
+function updateDeskripsiCounter(val) {
+    const len = (val || '').trim().length;
+    const counter = document.getElementById('deskripsi-counter');
+    if (counter) {
+        counter.textContent = len + ' / min 30 karakter';
+        counter.style.color = len >= 30 ? '#16a34a' : '#dc2626';
+    }
 }
 
 function resetPilihPegawai() {

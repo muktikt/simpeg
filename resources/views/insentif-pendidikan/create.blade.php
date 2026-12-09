@@ -295,14 +295,28 @@ function onPegawaiSelected(nik) {
 
     document.getElementById('info_status').value = 'Mengambil data payroll pegawai...';
 
-    fetch(hitungInsentifBaseUrl + '/' + encodeURIComponent(nik), {
+    const bulanEl = document.getElementById('bulan');
+    const tahunEl = document.getElementById('tahun');
+    const queryParams = new URLSearchParams();
+    if (bulanEl && bulanEl.value) queryParams.set('bulan', bulanEl.value);
+    if (tahunEl && tahunEl.value) queryParams.set('tahun', tahunEl.value);
+    const qs = queryParams.toString();
+    const targetUrl = hitungInsentifBaseUrl + '/' + encodeURIComponent(nik) + (qs ? '?' + qs : '');
+
+    fetch(targetUrl, {
         headers: { 'Accept': 'application/json' }
     })
     .then(r => r.json())
     .then(res => {
         if (!res.success) return;
 
-        document.getElementById('info_status').value = 'Data payroll berhasil dimuat';
+        if (res.source === 'payroll') {
+            document.getElementById('info_status').value = 'Data payroll berhasil dimuat' + (res.periode_sumber ? ' (Sumber: ' + res.periode_sumber + ')' : '');
+        } else if (res.source === 'insentif') {
+            document.getElementById('info_status').value = 'Data riwayat insentif berhasil dimuat' + (res.periode_sumber ? ' (Sumber: ' + res.periode_sumber + ')' : '');
+        } else {
+            document.getElementById('info_status').value = 'Belum ada riwayat payroll pegawai ini (silakan isi nominal manual)';
+        }
         const vals = res.values || {};
 
         for (const [key, val] of Object.entries(vals)) {

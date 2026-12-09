@@ -263,17 +263,25 @@
             <thead>
                 <tr>
                     <th style="width: 5%;">NO.</th>
-                    <th style="width: 18%;">BULAN SANKSI</th>
-                    <th style="width: 25%;">JENIS SANKSI</th>
-                    <th style="width: 42%;">KETERANGAN SANKSI</th>
-                    <th style="width: 10%;">POT %</th>
+                    <th style="width: 15%;">BULAN SANKSI</th>
+                    <th style="width: 16%;">SUMBER</th>
+                    <th style="width: 21%;">JENIS SANKSI</th>
+                    <th style="width: 34%;">KETERANGAN SANKSI</th>
+                    <th style="width: 9%;">POT %</th>
                 </tr>
             </thead>
             <tbody>
                 @forelse ($filtered as $idx => $s)
+                    @php $dariPengaduan = !empty($s['is_dari_pengaduan']); @endphp
                     <tr>
                         <td class="col-num">{{ $idx + 1 }}</td>
                         <td class="col-bulan">{{ strtoupper($s['bulan_teks']) }}</td>
+                        <td class="col-num" style="font-size:8.5px; font-weight:bold; color:{{ $dariPengaduan ? '#b91c1c' : '#334155' }};">
+                            {{ $dariPengaduan ? 'DARI PENGADUAN' : 'DI LUAR PENGADUAN' }}
+                            @if ($dariPengaduan && !empty($s['nomor_pengaduan']))
+                                <div style="font-size:8px; font-weight:normal; color:#475569;">{{ $s['nomor_pengaduan'] }}</div>
+                            @endif
+                        </td>
                         <td class="col-jenis">
                             {{ $s['jenis_sanksi'] }}
                             <div style="font-size:8.5px; color:#64748b; font-weight:normal;">(Tingkat {{ $s['tingkat'] }})</div>
@@ -290,7 +298,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="5" style="text-align:center; padding:18px; color:#64748b; font-style:italic;">
+                        <td colspan="6" style="text-align:center; padding:18px; color:#64748b; font-style:italic;">
                             Pegawai ini tidak memiliki catatan sanksi pada periode yang dipilih.
                         </td>
                     </tr>

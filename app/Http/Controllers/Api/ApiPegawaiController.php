@@ -1447,7 +1447,7 @@ class ApiPegawaiController extends Controller
     }
 
     /**
-     * Data Sanksi Pegawai
+     * Data Sanksi Pegawai (dilengkapi informasi asal sanksi: Dari Pengaduan vs Di Luar Pengaduan)
      */
     public function sanksi(Request $request)
     {
@@ -1456,16 +1456,145 @@ class ApiPegawaiController extends Controller
             return $resp;
         }
 
+        $skMap = collect();
+        try {
+            $skMap = DB::table('sk_sanksi')->get()->keyBy('id');
+        } catch (\Throwable $e) {}
+
+        $pengaduanMap = collect();
+        try {
+            $pengaduanMap = DB::table('pengaduan_pegawai')
+                ->select('id', 'nomor_pengaduan', 'judul')
+                ->get()
+                ->keyBy('id');
+        } catch (\Throwable $e) {}
+
         $data = DB::table('sanksi')
             ->where('pegawai_id', $pegawai->id)
             ->orderByDesc('created_at')
-            ->get();
+            ->get()
+            ->map(function ($r) use ($skMap, $pengaduanMap) {
+                $arr = (array) $r;
+                $skId = $arr['sk_sanksi_id'] ?? null;
+                $sk = $skId ? $skMap->get($skId) : null;
+                $ket = (string) ($arr['keterangan'] ?? '');
+
+                $isDariPengaduan = ! empty($skId)
+                    || ($sk && ! empty($sk->pengaduan_id))
+                    || (bool) preg_match('/\bPGD-\d+/i', $ket);
+
+                $pgRow = ($sk && ! empty($sk->pengaduan_id)) ? $pengaduanMap->get($sk->pengaduan_id) : null;
+                $nomorPengaduan = $pgRow->nomor_pengaduan ?? null;
+                if (! $nomorPengaduan && preg_match('/\b(PGD-[A-Za-z0-9-]+)\b/i', $ket, $m)) {
+                    $nomorPengaduan = strtoupper($m[1]);
+                }
+
+                $arr['nomor_sk'] = $sk->nomor_sk ?? null;
+                $arr['pengaduan_id'] = $sk->pengaduan_id ?? null;
+                $arr['nomor_pengaduan'] = $nomorPengaduan;
+                $arr['is_dari_pengaduan'] = $isDariPengaduan;
+                $arr['sumber'] = $isDariPengaduan ? 'pengaduan' : 'non_pengaduan';
+                $arr['sumber_label'] = $isDariPengaduan ? 'Dari Pengaduan' : 'Di Luar Pengaduan';
+
+                return $arr;
+            });
 
         return response()->json([
             'success' => true,
             'message' => 'Data sanksi berhasil diambil',
             'data' => $data,
         ]);
+    }
+
+    /**
+     * Sinkronisasi SK Sanksi hasil Pengaduan ke tabel `sanksi` (SET Sanksi & Lap. Sanksi Pegawai Web)
+     * tanpa membuat duplikat jika SK yang sama diperbarui.
+     */
+    protected function syncSkSanksiToSanksiTable(
+        int $skId,
+        ?string $pegawaiId,
+        string $nomorSk,
+        string $jenisSanksi,
+        string $tingkat,
+        ?string $tanggalBerlaku,
+        ?string $ringkasan,
+        ?string $jabatan = null,
+        ?int $pengaduanId = null
+    ): void {
+        if (empty($pegawaiId)) {
+            return;
+        }
+
+        try {
+            $tglCarbon = ! empty($tanggalBerlaku) ? Carbon::parse($tanggalBerlaku) : now();
+            $tglFormatted = $tglCarbon->locale('id')->isoFormat('dddd, D MMMM Y');
+
+            $nomorPengaduan = null;
+            $judulPengaduan = null;
+            if ($pengaduanId) {
+                $pRow = DB::table('pengaduan_pegawai')
+                    ->where('id', $pengaduanId)
+                    ->first(['nomor_pengaduan', 'judul']);
+                if ($pRow) {
+                    $nomorPengaduan = $pRow->nomor_pengaduan ?? null;
+                    $judulPengaduan = $pRow->judul ?? null;
+                }
+            }
+
+            $ketParts = ["SK {$nomorSk}"];
+            if (! empty($jabatan) && $jabatan !== '-') {
+                $ketParts[] = "Jabatan: {$jabatan}";
+            }
+            if (! empty($ringkasan)) {
+                $cleanRingkasan = trim($ringkasan);
+                if ($nomorPengaduan && ! str_contains($cleanRingkasan, $nomorPengaduan)) {
+                    $cleanRingkasan .= " ({$nomorPengaduan})";
+                }
+                $ketParts[] = $cleanRingkasan;
+            } elseif ($judulPengaduan) {
+                $ketParts[] = $nomorPengaduan ? "{$judulPengaduan} ({$nomorPengaduan})" : $judulPengaduan;
+            } elseif ($nomorPengaduan) {
+                $ketParts[] = "Pengaduan {$nomorPengaduan}";
+            }
+
+            $keteranganText = implode(' · ', $ketParts);
+
+            $existingSanksi = null;
+            try {
+                $existingSanksi = DB::table('sanksi')->where('sk_sanksi_id', $skId)->first();
+            } catch (\Throwable $e) {
+                // Fallback bila skema lokal minimal belum memiliki kolom sk_sanksi_id
+                $existingSanksi = DB::table('sanksi')
+                    ->where('pegawai_id', $pegawaiId)
+                    ->where('keterangan', 'like', "SK {$nomorSk}%")
+                    ->first();
+            }
+
+            $sanksiPayload = [
+                'pegawai_id' => $pegawaiId,
+                'jenis_sanksi' => $jenisSanksi ?: 'Sanksi Disiplin',
+                'tanggal' => $tglFormatted,
+                'keterangan' => $keteranganText,
+                'tingkat' => $tingkat ?: 'Sedang',
+            ];
+
+            if ($existingSanksi) {
+                DB::table('sanksi')->where('id', $existingSanksi->id)->update($sanksiPayload);
+            } else {
+                try {
+                    DB::table('sanksi')->insert(array_merge($sanksiPayload, [
+                        'sk_sanksi_id' => $skId,
+                        'created_at' => now(),
+                    ]));
+                } catch (\Throwable $colErr) {
+                    DB::table('sanksi')->insert(array_merge($sanksiPayload, [
+                        'created_at' => now(),
+                    ]));
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Sinkronisasi sk_sanksi -> tabel sanksi gagal: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -1650,6 +1779,23 @@ class ApiPegawaiController extends Controller
                 'created_at' => $now,
             ], $payload));
         }
+
+        // Otomatis tembuskan SK Sanksi ke tabel `sanksi` (SET Sanksi & Lap. Sanksi Pegawai Web)
+        $resolvedPegId = $pegawaiId;
+        if (empty($resolvedPegId) && ! empty($payload['nama_pegawai']) && $payload['nama_pegawai'] !== '-') {
+            $resolvedPegId = DB::table('pegawai')->where('name', 'ilike', '%' . trim($payload['nama_pegawai']) . '%')->value('id');
+        }
+        $this->syncSkSanksiToSanksiTable(
+            (int) $id,
+            $resolvedPegId,
+            $nomorSk,
+            (string) $payload['jenis_sanksi'],
+            (string) $payload['tingkat'],
+            (string) $payload['tanggal_berlaku'],
+            $payload['ringkasan_pelanggaran'] ? (string) $payload['ringkasan_pelanggaran'] : null,
+            $payload['jabatan_lama'] ? (string) $payload['jabatan_lama'] : null,
+            $pengaduanId
+        );
 
         return response()->json([
             'success' => true,
@@ -3313,6 +3459,8 @@ class ApiPegawaiController extends Controller
                         'dokumen' => json_encode($existingDok),
                         'diterbitkan_oleh' => $oleh,
                     ]);
+                    $syncedSkId = (int) $existingSk->id;
+                    $syncedTingkat = (string) ($existingSk->tingkat ?? 'Sedang');
                 } else {
                     $buktiList = array_values(array_filter(array_merge(
                         PgArrayHelper::parse($pRow->foto_bukti ?? null),
@@ -3324,7 +3472,7 @@ class ApiPegawaiController extends Controller
                     )));
                     $fallbackDoc = $filePutusan ?: 'Putusan-SDM';
 
-                    DB::table('sk_sanksi')->insert([
+                    $syncedSkId = (int) DB::table('sk_sanksi')->insertGetId([
                         'nomor_sk' => $updateData['nomor_surat_putusan'],
                         'pengaduan_id' => $id,
                         'pegawai_id' => $peg->id ?? null,
@@ -3348,7 +3496,21 @@ class ApiPegawaiController extends Controller
                         'diterbitkan_oleh' => $oleh,
                         'created_at' => $now,
                     ]);
+                    $syncedTingkat = 'Sedang';
                 }
+
+                // Tembuskan juga ke tabel `sanksi` (SET Sanksi & Lap. Sanksi Pegawai Web)
+                $this->syncSkSanksiToSanksiTable(
+                    $syncedSkId,
+                    $peg->id ?? ($existingSk->pegawai_id ?? null),
+                    (string) $updateData['nomor_surat_putusan'],
+                    (string) ($updateData['jenis_sanksi'] ?? ($existingSk->jenis_sanksi ?? 'Sanksi Disiplin')),
+                    $syncedTingkat,
+                    (string) ($updateData['tanggal_surat_putusan'] ?? ($existingSk->tanggal_berlaku ?? $now->toDateString())),
+                    (string) ($updateData['catatan_sdm'] ?? "{$pRow->judul} ({$pRow->nomor_pengaduan})"),
+                    $peg->jabatan ?? ($pRow->jabatan_pelaku ?: null),
+                    (int) $id
+                );
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('Sinkronisasi sk_sanksi api gagal: ' . $e->getMessage());
             }

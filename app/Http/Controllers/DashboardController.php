@@ -437,19 +437,95 @@ class DashboardController extends Controller
                 ->select(DB::raw('sum(total_pendapatan) as ytd_bruto'), DB::raw('sum(gaji_bersih) as ytd_bersih'), DB::raw('sum(total_potongan) as ytd_potongan'))
                 ->first();
 
-            // Realisasi THR
+            // Realisasi THR (Hanya yang Resmi Terbit)
             $thrTotal = 0;
             try {
                 if (\Illuminate\Support\Facades\Schema::hasTable('thr')) {
-                    $thrTotal = (float) DB::table('thr')->where('tahun', $tahunPayroll)->sum('nominal');
+                    $thrRows = DB::table('thr')
+                        ->where('tahun', $tahunPayroll)
+                        ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan', 'final', 'y'])
+                        ->get();
+
+                    $thrTotal = (float) $thrRows->sum(function ($r) {
+                        $diterima = (float) ($r->thr_diterima ?? $r->nominal ?? 0);
+                        if ($diterima > 0) {
+                            return $diterima;
+                        }
+
+                        $pendapatan = (float) ($r->total_pendapatan ?? 0);
+                        if ($pendapatan <= 0) {
+                            $pendapatan = (float) ($r->gapok ?? 0)
+                                + (float) ($r->tunjangan_istri ?? 0)
+                                + (float) ($r->tunjangan_anak ?? 0)
+                                + (float) ($r->tunjangan_prestasi ?? 0)
+                                + (float) ($r->tunjangan_jabatan ?? 0)
+                                + (float) ($r->tunjangan_transportasi ?? 0)
+                                + (float) ($r->tunjangan_pangan ?? 0)
+                                + (float) ($r->tunjangan_bpjs_tenaga_kerja ?? 0)
+                                + (float) ($r->tunjangan_perumahan ?? 0)
+                                + (float) ($r->tunjangan_perusahaan ?? 0)
+                                + (float) ($r->tunjangan_air_minum ?? 0)
+                                + (float) ($r->tunjangan_bpjs_kesehatan ?? 0)
+                                + (float) ($r->tunjangan_komunikasi ?? 0)
+                                + (float) ($r->tunjangan_pajak ?? 0)
+                                + (float) ($r->lembur ?? 0);
+                        }
+
+                        $potongan = (float) ($r->total_potongan_pendapatan ?? 0)
+                            + (float) ($r->total_potongan_non_pendapatan ?? 0);
+
+                        return max(0, $pendapatan - $potongan);
+                    });
                 }
             } catch (\Throwable $e) {}
 
-            // Realisasi Tunjangan Pendidikan
+            // Realisasi Tunjangan Pendidikan (Format 2026 di tabel tunjangan_pendidikan, fallback ke gaji_13 terbit)
             $tunjPendidikanTotal = 0;
             try {
                 if (\Illuminate\Support\Facades\Schema::hasTable('tunjangan_pendidikan')) {
-                    $tunjPendidikanTotal = (float) DB::table('tunjangan_pendidikan')->where('tahun', $tahunPayroll)->sum('nominal');
+                    $tpRows = DB::table('tunjangan_pendidikan')
+                        ->where(function ($q) use ($tahunPayroll) {
+                            $q->where('bulan_label', 'like', "%{$tahunPayroll}%")
+                              ->orWhere(function ($q2) use ($tahunPayroll) {
+                                  $q2->where(function ($q3) {
+                                      $q3->whereNull('bulan_label')->orWhere('bulan_label', '');
+                                  })->whereYear('created_at', $tahunPayroll);
+                              });
+                        })
+                        ->get();
+
+                    $tunjPendidikanTotal = (float) $tpRows->sum(function ($it) {
+                        if (isset($it->nominal) && (float) $it->nominal > 0) {
+                            return (float) $it->nominal;
+                        }
+
+                        $jmlPendapatan = (float) ($it->gapok ?? 0)
+                            + (float) ($it->tunjangan_istri ?? 0)
+                            + (float) ($it->tunjangan_anak ?? 0);
+                        $jmlPotongan = (float) ($it->potongan_koperasi ?? 0)
+                            + (float) ($it->potongan_kas ?? 0);
+
+                        return max(0, $jmlPendapatan - $jmlPotongan);
+                    });
+                }
+
+                if ($tunjPendidikanTotal <= 0 && \Illuminate\Support\Facades\Schema::hasTable('gaji_13')) {
+                    $g13Rows = DB::table('gaji_13')
+                        ->where('tahun', $tahunPayroll)
+                        ->whereIn(DB::raw('LOWER(status)'), ['terbit', 'diterbitkan', 'final', 'y'])
+                        ->get();
+
+                    $tunjPendidikanTotal = (float) $g13Rows->sum(function ($r) {
+                        $diterima = (float) ($r->gaji13_diterima ?? $r->jumlah ?? 0);
+                        if ($diterima > 0) {
+                            return $diterima;
+                        }
+
+                        $pendapatan = (float) ($r->total_pendapatan ?? 0);
+                        $potongan = (float) ($r->total_potongan ?? 0);
+
+                        return max(0, $pendapatan - $potongan);
+                    });
                 }
             } catch (\Throwable $e) {}
 
@@ -494,7 +570,12 @@ class DashboardController extends Controller
 
             // 3. Approval & Keputusan Strategis Menunggu Direksi
             $pendingCutiCount = DB::table('pengajuan_cuti')->whereRaw("LOWER(status) = 'pending'")->count();
-            $pendingPotonganCount = DB::table('potongan_keu')->whereIn('status', ['dirum', 'kepegawaian'])->count();
+            $pendingPotonganCount = 0;
+            try {
+                if (\Illuminate\Support\Facades\Schema::hasTable('potongan_keu')) {
+                    $pendingPotonganCount = DB::table('potongan_keu')->whereIn('status', ['dirum', 'kepegawaian'])->count();
+                }
+            } catch (\Throwable $e) {}
             $pendingWbsCount = DB::table('pengaduan_pegawai')->whereIn('status', ['menungguDirutTahap1', 'menungguDirutTahap2'])->count();
             $pendingPayrollCount = 0;
             try {

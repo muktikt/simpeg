@@ -28,6 +28,7 @@ class AuditSecurityHardeningTest extends TestCase
             'pengumuman',
             'notifikasi',
             'tasks',
+            'sanksi',
             'sk_sanksi',
             'riwayat_investigasi_pengaduan',
             'riwayat_status_pengaduan',
@@ -194,6 +195,17 @@ class AuditSecurityHardeningTest extends TestCase
             $table->text('dokumen')->nullable();
             $table->string('diterbitkan_oleh')->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('sanksi', function ($table) {
+            $table->increments('id');
+            $table->string('pegawai_id');
+            $table->integer('sk_sanksi_id')->nullable();
+            $table->string('jenis_sanksi')->nullable();
+            $table->string('tanggal')->nullable();
+            $table->text('keterangan')->nullable();
+            $table->string('tingkat')->nullable();
+            $table->timestamp('created_at')->nullable();
         });
 
         Schema::create('notifikasi', function ($table) {
@@ -542,6 +554,33 @@ class AuditSecurityHardeningTest extends TestCase
         $this->assertNotEmpty($dok['keputusan_direksi'] ?? []);
         $this->assertSame('selesai', DB::table('pengaduan_pegawai')->where('id', $pengaduanId)->value('status'));
 
+        // Pastikan SK Sanksi yang diterbitkan dari Mobile ikut masuk ke tabel `sanksi` (tanpa duplikat) dan ditandai "Dari Pengaduan"
+        $sanksiRows = DB::table('sanksi')->where('pegawai_id', $this->pegawaiLainId)->get();
+        $this->assertCount(1, $sanksiRows);
+        $this->assertSame((int) $sk->id, (int) $sanksiRows->first()->sk_sanksi_id);
+
+        // Tambah 1 sanksi manual di luar pengaduan untuk menguji penanda sumber
+        DB::table('sanksi')->insert([
+            'pegawai_id' => $this->pegawaiLainId,
+            'jenis_sanksi' => 'Teguran Lisan',
+            'tanggal' => '2026-11-10',
+            'keterangan' => 'Evaluasi kedisiplinan apel',
+            'tingkat' => 'Ringan',
+            'created_at' => now(),
+        ]);
+
+        $sanksiApi = $this->withToken($sdmToken)->getJson('/api/v1/sanksi?nik=1711180');
+        $sanksiApi->assertStatus(200);
+        $apiRows = collect($sanksiApi->json('data'));
+        $this->assertCount(2, $apiRows);
+        $fromPengaduan = $apiRows->firstWhere('is_dari_pengaduan', true);
+        $fromManual = $apiRows->firstWhere('is_dari_pengaduan', false);
+        $this->assertNotNull($fromPengaduan);
+        $this->assertSame('Dari Pengaduan', $fromPengaduan['sumber_label']);
+        $this->assertSame('SK-202611-901', $fromPengaduan['nomor_sk']);
+        $this->assertNotNull($fromManual);
+        $this->assertSame('Di Luar Pengaduan', $fromManual['sumber_label']);
+
         // Pastikan SDM menerima notifikasi Selesai & /api/v1/notifikasi membawa status terkini 'selesai'
         $notifList = $this->withToken($sdmToken)->getJson('/api/v1/notifikasi');
         $notifList->assertStatus(200);
@@ -780,6 +819,214 @@ class AuditSecurityHardeningTest extends TestCase
             ])->assertStatus(422);
         } finally {
             app()->instance('env', $originalEnv);
+        }
+    }
+
+    public function test_hitung_insentif_pendidikan_reads_from_payroll_table(): void
+    {
+        Schema::dropIfExists('payroll');
+        Schema::create('payroll', function ($table) {
+            $table->increments('id');
+            $table->string('pegawai_id');
+            $table->integer('bulan');
+            $table->integer('tahun');
+            $table->decimal('tunjangan_jabatan', 15, 2)->default(0);
+            $table->decimal('tunjangan_prestasi', 15, 2)->default(0);
+            $table->decimal('tunjangan_transportasi', 15, 2)->default(0);
+            $table->decimal('tunjangan_pangan', 15, 2)->default(0);
+            $table->decimal('tunjangan_bpjs_kesehatan', 15, 2)->default(0);
+            $table->decimal('tunjangan_perumahan', 15, 2)->default(0);
+            $table->decimal('tunjangan_bpjs_tenaga_kerja', 15, 2)->default(0);
+            $table->decimal('tunjangan_perusahaan', 15, 2)->default(0);
+            $table->decimal('lembur', 15, 2)->default(0);
+            $table->decimal('tunjangan_pajak', 15, 2)->default(0);
+            $table->decimal('tunjangan_air_minum', 15, 2)->default(0);
+            $table->decimal('tunjangan_komunikasi', 15, 2)->default(0);
+            $table->decimal('potongan_sanksi_perusahaan', 15, 2)->default(0);
+            $table->decimal('potongan_trandist_pmi_lain', 15, 2)->default(0);
+            $table->decimal('potongan_dapenma', 15, 2)->default(0);
+            $table->decimal('potongan_bpjs_tenaga_kerja', 15, 2)->default(0);
+            $table->decimal('potongan_perumahan', 15, 2)->default(0);
+            $table->decimal('potongan_tunjangan_perusahaan', 15, 2)->default(0);
+            $table->decimal('potongan_korpri', 15, 2)->default(0);
+            $table->decimal('potongan_pajak', 15, 2)->default(0);
+            $table->decimal('potongan_bpjs_kesehatan', 15, 2)->default(0);
+            $table->decimal('potongan_koperasi', 15, 2)->default(0);
+            $table->decimal('potongan_darma_wanita', 15, 2)->default(0);
+            $table->decimal('potongan_rekening_air_minum', 15, 2)->default(0);
+            $table->decimal('potongan_kas', 15, 2)->default(0);
+            $table->decimal('potongan_bank_bjb', 15, 2)->default(0);
+            $table->decimal('potongan_bank_bjbs', 15, 2)->default(0);
+            $table->decimal('potongan_bank_btn', 15, 2)->default(0);
+            $table->decimal('potongan_bank_bpr', 15, 2)->default(0);
+            $table->decimal('potongan_asuransi', 15, 2)->default(0);
+            $table->decimal('potongan_zakat_profesi', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        DB::table('payroll')->insert([
+            'pegawai_id' => $this->pegawaiId,
+            'bulan' => 5,
+            'tahun' => 2026,
+            'tunjangan_jabatan' => 450000,
+            'tunjangan_prestasi' => 300000,
+            'potongan_koperasi' => 100000,
+        ]);
+
+        DB::table('payroll')->insert([
+            'pegawai_id' => $this->pegawaiId,
+            'bulan' => 6,
+            'tahun' => 2026,
+            'tunjangan_jabatan' => 750000,
+            'tunjangan_prestasi' => 500000,
+            'tunjangan_transportasi' => 250000,
+            'lembur' => 125000,
+            'potongan_tunjangan_perusahaan' => 80000,
+            'potongan_koperasi' => 150000,
+            'potongan_bank_bjb' => 400000,
+        ]);
+
+        // Login web session sebagai SDM (userlevel 1)
+        $sessionUser = [
+            'id' => $this->sdmId,
+            'nik' => '1700001',
+            'nama' => 'Admin SDM',
+            'role' => 'sdm',
+            'userlevel' => '1',
+        ];
+
+        // 1. Tanpa parameter periode -> ambil payroll terbaru (Juni 2026)
+        $resLatest = $this->withSession(['simpeg_user' => $sessionUser])
+            ->getJson('/insentif-pendidikan/ajax/hitung-insentif/1711179')
+            ->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('source', 'payroll')
+            ->assertJsonPath('values.insentif_jabatan', 750000)
+            ->assertJsonPath('values.insentif_prestasi', 500000)
+            ->assertJsonPath('values.insentif_transportasi', 250000)
+            ->assertJsonPath('values.lembur', 125000)
+            ->assertJsonPath('values.potongan_insentif_perusahaan', 80000)
+            ->assertJsonPath('values.potongan_koperasi', 150000)
+            ->assertJsonPath('values.potongan_bank_bjb', 400000);
+
+        $this->assertStringContainsString('2026', (string) $resLatest->json('periode_sumber'));
+
+        // 2. Dengan parameter bulan=5&tahun=2026 -> ambil payroll spesifik Mei 2026
+        $this->withSession(['simpeg_user' => $sessionUser])
+            ->getJson('/insentif-pendidikan/ajax/hitung-insentif/1711179?bulan=5&tahun=2026')
+            ->assertStatus(200)
+            ->assertJsonPath('values.insentif_jabatan', 450000)
+            ->assertJsonPath('values.potongan_koperasi', 100000);
+
+        Schema::dropIfExists('payroll');
+    }
+
+    public function test_dashboard_executive_stats_computes_thr_and_tunjangan_pendidikan(): void
+    {
+        if (! Schema::hasColumn('pegawai', 'created_at')) {
+            Schema::table('pegawai', function ($table) {
+                $table->timestamps();
+            });
+        }
+
+        foreach (['payroll', 'thr', 'tunjangan_pendidikan'] as $t) {
+            Schema::dropIfExists($t);
+        }
+
+        Schema::create('payroll', function ($table) {
+            $table->increments('id');
+            $table->string('pegawai_id');
+            $table->integer('bulan');
+            $table->integer('tahun');
+            $table->string('status')->default('terbit');
+            $table->decimal('gapok', 15, 2)->default(0);
+            $table->decimal('total_pendapatan', 15, 2)->default(0);
+            $table->decimal('total_potongan', 15, 2)->default(0);
+            $table->decimal('gaji_bersih', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('thr', function ($table) {
+            $table->increments('id');
+            $table->string('pegawai_id');
+            $table->integer('tahun');
+            $table->string('status')->default('draft');
+            $table->decimal('total_pendapatan', 15, 2)->default(0);
+            $table->decimal('total_potongan_pendapatan', 15, 2)->default(0);
+            $table->decimal('total_potongan_non_pendapatan', 15, 2)->default(0);
+            $table->decimal('thr_diterima', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('tunjangan_pendidikan', function ($table) {
+            $table->increments('id');
+            $table->string('pegawai_id');
+            $table->string('bulan_label')->nullable();
+            $table->decimal('gapok', 15, 2)->default(0);
+            $table->decimal('tunjangan_istri', 15, 2)->default(0);
+            $table->decimal('tunjangan_anak', 15, 2)->default(0);
+            $table->decimal('potongan_koperasi', 15, 2)->default(0);
+            $table->decimal('potongan_kas', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        DB::table('payroll')->insert([
+            'pegawai_id' => $this->pegawaiId,
+            'bulan' => 7,
+            'tahun' => 2026,
+            'status' => 'terbit',
+            'gapok' => 4000000,
+            'total_pendapatan' => 5500000,
+            'total_potongan' => 500000,
+            'gaji_bersih' => 5000000,
+        ]);
+
+        // 1 THR terbit (dihitung) & 1 THR draft (tidak boleh dihitung)
+        DB::table('thr')->insert([
+            'pegawai_id' => $this->pegawaiId,
+            'tahun' => 2026,
+            'status' => 'terbit',
+            'total_pendapatan' => 5000000,
+            'thr_diterima' => 4750000,
+        ]);
+        DB::table('thr')->insert([
+            'pegawai_id' => $this->pegawaiLainId,
+            'tahun' => 2026,
+            'status' => 'draft',
+            'total_pendapatan' => 4000000,
+            'thr_diterima' => 3800000,
+        ]);
+
+        // 1 Tunjangan Pendidikan 2026 (dihitung: 4.000.000 + 400.000 + 200.000 - 150.000 - 50.000 = 4.400.000) & 1 tahun 2025 (diabaikan)
+        DB::table('tunjangan_pendidikan')->insert([
+            'pegawai_id' => $this->pegawaiId,
+            'bulan_label' => 'JULI 2026',
+            'gapok' => 4000000,
+            'tunjangan_istri' => 400000,
+            'tunjangan_anak' => 200000,
+            'potongan_koperasi' => 150000,
+            'potongan_kas' => 50000,
+            'created_at' => now(),
+        ]);
+        DB::table('tunjangan_pendidikan')->insert([
+            'pegawai_id' => $this->pegawaiLainId,
+            'bulan_label' => 'JULI 2025',
+            'gapok' => 3500000,
+            'tunjangan_istri' => 0,
+            'tunjangan_anak' => 0,
+            'potongan_koperasi' => 0,
+            'potongan_kas' => 0,
+            'created_at' => now(),
+        ]);
+
+        Cache::forget('simpeg_dashboard_exec_stats');
+        $stats = app(\App\Http\Controllers\DashboardController::class)->getExecutiveStats();
+
+        $this->assertSame(4750000.0, (float) ($stats['payroll_summary']['thr_total'] ?? 0));
+        $this->assertSame(4400000.0, (float) ($stats['payroll_summary']['tunj_pendidikan_total'] ?? 0));
+
+        foreach (['payroll', 'thr', 'tunjangan_pendidikan'] as $t) {
+            Schema::dropIfExists($t);
         }
     }
 }
