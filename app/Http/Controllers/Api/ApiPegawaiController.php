@@ -1179,9 +1179,8 @@ class ApiPegawaiController extends Controller
             $noInOut = (int) $meta['no_in_out'];
             $apelHariBesar = (int) $meta['apel_hari_besar'];
 
-            $totalTelat = $hasDetail
-                ? ($telatB + $telatC + $telatD)
-                : $telatCol;
+            $totalTelat = $hasDetail ? $telatB : $telatCol;
+            $alphaLate = $hasDetail ? ($telatC + $telatD) : 0;
 
             $pMeta = $prestasiByYm["{$tahun}-{$bulan}"] ?? [];
             $izinPres = (int) ($pMeta['izin_ket'] ?? 0)
@@ -1209,7 +1208,7 @@ class ApiPegawaiController extends Controller
                 'pulang_cepat' => $pulangCepat,
                 'no_in_out' => $noInOut,
                 'apel_hari_besar' => $apelHariBesar,
-                'alpha' => (int) ($pMeta['alpha'] ?? 0),
+                'alpha' => $alphaLate + (int) ($pMeta['alpha'] ?? 0),
                 'dinas_luar' => (int) ($pMeta['dinas_luar'] ?? 0),
                 'cuti' => (int) ($pMeta['cuti'] ?? 0),
             ];
