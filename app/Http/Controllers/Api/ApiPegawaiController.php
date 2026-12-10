@@ -1180,7 +1180,7 @@ class ApiPegawaiController extends Controller
             $apelHariBesar = (int) $meta['apel_hari_besar'];
 
             $totalTelat = $hasDetail
-                ? ($telatA + $telatB + $telatC + $telatD + $pulangCepat + $noInOut)
+                ? ($telatB + $telatC + $telatD)
                 : $telatCol;
 
             $pMeta = $prestasiByYm["{$tahun}-{$bulan}"] ?? [];

@@ -111,7 +111,7 @@ class AbsensiController extends Controller
                     $arr['pulang_cepat'] = $pulangCepat;
                     $arr['no_in_out'] = $noInOut;
                     $arr['apel_hari_besar'] = $apelHariBesar;
-                    $arr['telat'] = $telatA + $telatB + $telatC + $telatD + $pulangCepat + $noInOut;
+                    $arr['telat'] = $telatB + $telatC + $telatD;
                     $arr['izin'] = (int) ($arr['izin'] ?? 0);
                     $arr['sakit'] = 0;
                     $arr['alpha'] = $arr['telat'];
@@ -235,12 +235,9 @@ class AbsensiController extends Controller
             try {
                 $hariKerja = (int) cache()->get('simpeg_hari_kerja', 25);
                 $noInOut = (int) ($validated['no_in_out'] ?? 0);
-                $totalTelat = (int) $validated['telat_a']
-                    + (int) $validated['telat_b']
+                $totalTelat = (int) $validated['telat_b']
                     + (int) $validated['telat_c']
-                    + (int) $validated['telat_d']
-                    + (int) $validated['pulang_cepat']
-                    + $noInOut;
+                    + (int) $validated['telat_d'];
 
                 $encodedMeta = self::encodeBulanLabelMeta((int) $validated['bulan'], (int) $validated['tahun'], [
                     'tgl_rekap_absen' => $validated['tgl_rekap_absen'] ?? now()->toDateString(),
@@ -329,12 +326,9 @@ class AbsensiController extends Controller
         try {
             $hariKerja = (int) cache()->get('simpeg_hari_kerja', 25);
             $noInOut = (int) ($validated['no_in_out'] ?? 0);
-            $totalTelat = (int) $validated['telat_a']
-                + (int) $validated['telat_b']
+            $totalTelat = (int) $validated['telat_b']
                 + (int) $validated['telat_c']
-                + (int) $validated['telat_d']
-                + (int) $validated['pulang_cepat']
-                + $noInOut;
+                + (int) $validated['telat_d'];
 
             $encodedMeta = self::encodeBulanLabelMeta((int) $validated['bulan'], (int) $validated['tahun'], [
                 'tgl_rekap_absen' => $validated['tgl_rekap_absen'] ?? sprintf('%04d-%02d-01', $validated['tahun'], $validated['bulan']),
@@ -605,7 +599,7 @@ class AbsensiController extends Controller
                 $noIo = $colNoInOut !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colNoInOut] ?? '0')) : 0;
                 $apel = $colApel !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colApel] ?? '0')) : 0;
 
-                $totalTelatKali = $tA + $tB + $tC + $tD + $pCepat + $noIo;
+                $totalTelatKali = $tB + $tC + $tD;
                 $hkRow = $colHariKerja !== null ? (int) preg_replace('/[^0-9]/', '', (string) ($r[$colHariKerja] ?? (string) $hariKerjaDefault)) : $hariKerjaDefault;
                 $hadir = max(0, $hkRow - $noIo);
                 $izinTotal = 0;
