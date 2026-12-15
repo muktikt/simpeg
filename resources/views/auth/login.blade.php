@@ -20,9 +20,9 @@
                 <p>Absensi, penggajian, THR, hingga laporan kepegawaian — terhubung dan tercatat rapi untuk seluruh unit kerja.</p>
             </div>
             <div class="side-stats">
-                <div><p>1.240</p><p>Pegawai aktif</p></div>
-                <div><p>18</p><p>Unit kerja</p></div>
-                <div><p>99.8%</p><p>Uptime sistem</p></div>
+                <div><p>{{ number_format($loginStats['pegawai_aktif'] ?? 546, 0, ',', '.') }}</p><p>Pegawai aktif</p></div>
+                <div><p>{{ number_format($loginStats['unit_kerja'] ?? 18, 0, ',', '.') }}</p><p>Unit kerja</p></div>
+                <div><p>24/7</p><p>Akses sistem</p></div>
             </div>
         </div>
         <div class="foot-note">&copy; {{ date('Y') }} SIMPEG — PERUMDAM Tirta Darma Ayu</div>

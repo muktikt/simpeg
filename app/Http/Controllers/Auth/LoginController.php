@@ -28,7 +28,28 @@ class LoginController extends Controller
             return redirect()->route($this->redirectRouteFor($user));
         }
 
-        return view('auth.login');
+        $loginStats = \Illuminate\Support\Facades\Cache::remember('simpeg_login_stats', 300, function () {
+            try {
+                $pegawaiAktif = DB::table('pegawai')->count();
+                $unitKerja = DB::table('pegawai')
+                    ->whereNotNull('unit_kerja')
+                    ->where('unit_kerja', '!=', '')
+                    ->distinct()
+                    ->count('unit_kerja');
+
+                return [
+                    'pegawai_aktif' => $pegawaiAktif > 0 ? $pegawaiAktif : 546,
+                    'unit_kerja'    => $unitKerja > 0 ? $unitKerja : 18,
+                ];
+            } catch (\Throwable $e) {
+                return [
+                    'pegawai_aktif' => 546,
+                    'unit_kerja'    => 18,
+                ];
+            }
+        });
+
+        return view('auth.login', compact('loginStats'));
     }
 
     public function login(Request $request)
