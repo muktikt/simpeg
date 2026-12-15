@@ -64,8 +64,15 @@ function openDetailModal(type, item = null) {
         input.name = field.key;
         input.required = true;
 
-        if (isEdit && item[field.key] !== undefined) {
-            input.value = item[field.key];
+        if (isEdit && item[field.key] !== undefined && item[field.key] !== null) {
+            const val = String(item[field.key]);
+            if (field.type === 'select' && val !== '' && !field.options.includes(val)) {
+                const extraOpt = document.createElement('option');
+                extraOpt.value = val;
+                extraOpt.textContent = val;
+                input.appendChild(extraOpt);
+            }
+            input.value = val;
         }
 
         wrap.appendChild(input);

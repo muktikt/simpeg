@@ -34,7 +34,7 @@ class PegawaiDetailController extends Controller
             'golongan' => [
                 'title' => 'Riwayat Golongan',
                 'fields' => [
-                    ['key' => 'golongan', 'label' => 'Golongan', 'type' => 'text'],
+                    ['key' => 'golongan', 'label' => 'Golongan', 'type' => 'select', 'options' => self::getGolonganOptions()],
                     ['key' => 'tmt', 'label' => 'TMT (Terhitung Mulai Tanggal)', 'type' => 'date'],
                 ],
             ],
@@ -65,6 +65,58 @@ class PegawaiDetailController extends Controller
             ],
             default => abort(404),
         };
+    }
+
+    public static function getGolonganOptions(): array
+    {
+        $options = [
+            'I/A', 'I/B', 'I/C', 'I/D',
+            'II/A', 'II/B', 'II/C', 'II/D',
+            'III/A', 'III/B', 'III/C', 'III/D',
+            'IV/A', 'IV/B', 'IV/C', 'IV/D', 'IV/E',
+        ];
+
+        try {
+            $gapokList = app(GajiPokokController::class)->all();
+            foreach ($gapokList as $row) {
+                $val = trim((string) ($row['golongan'] ?? ''));
+                if ($val !== '') {
+                    $options[] = $val;
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Load golongan from GajiPokok failed: ' . $e->getMessage());
+        }
+
+        try {
+            $fromPegawai = \Illuminate\Support\Facades\DB::table('pegawai')
+                ->whereNotNull('golongan')
+                ->where('golongan', '!=', '')
+                ->distinct()
+                ->pluck('golongan')
+                ->all();
+
+            $fromRiwayat = \Illuminate\Support\Facades\DB::table('riwayat_golongan')
+                ->whereNotNull('golongan')
+                ->where('golongan', '!=', '')
+                ->distinct()
+                ->pluck('golongan')
+                ->all();
+
+            foreach (array_merge($fromPegawai, $fromRiwayat) as $g) {
+                $val = trim((string) $g);
+                if ($val !== '') {
+                    $options[] = $val;
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Load golongan from DB failed: ' . $e->getMessage());
+        }
+
+        $options = array_values(array_unique($options));
+        sort($options, SORT_NATURAL | SORT_FLAG_CASE);
+
+        return $options;
     }
 
     protected function validateType(string $type): void

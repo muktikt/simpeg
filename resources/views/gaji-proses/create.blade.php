@@ -94,6 +94,8 @@
                             <span style="font-size:11px; font-weight:normal; color:#dc2626;">(9.89%: 6.89% + 3%)</span>
                         @elseif($key === 'potongan_bpjskes')
                             <span style="font-size:11px; font-weight:normal; color:#dc2626;">(5%: 4% + 1%)</span>
+                        @elseif(in_array($key, ['potongan_koperasi', 'potongan_darmawanita', 'potongan_ledeng', 'potongan_kas', 'potongan_bjb', 'potongan_bjbs', 'potongan_asuransi', 'potongan_btn', 'potongan_bpr', 'potongan_zakat']))
+                            <span id="badge-{{ $key }}" style="display:none; font-size:11px; font-weight:normal; color:#0369a1;">(Terkunci - Input Keuangan)</span>
                         @endif
                     </label>
                     <input type="number" id="{{ $key }}" name="{{ $key }}" min="0" step="1" value="{{ old($key, 0) }}" class="komponen-potongan" oninput="hitungTotal()">
@@ -274,7 +276,23 @@ async function onPegawaiChange() {
             lemburField.value = data.lembur;
         }
 
-        // Auto-isi Potongan dari Keuangan (Koperasi, Darmawanita, Ledeng, Kas, Bank, Zakat, dll)
+        // Auto-isi & kunci Potongan dari Keuangan (Koperasi, Darmawanita, Ledeng, Kas, Bank, Zakat, dll)
+        const keuanganFields = [
+            'potongan_koperasi', 'potongan_darmawanita', 'potongan_ledeng', 'potongan_kas',
+            'potongan_bjb', 'potongan_bjbs', 'potongan_asuransi', 'potongan_btn', 'potongan_bpr', 'potongan_zakat'
+        ];
+        for (const fieldId of keuanganFields) {
+            const el = document.getElementById(fieldId);
+            const badge = document.getElementById('badge-' + fieldId);
+            if (el) {
+                el.readOnly = false;
+                el.style.backgroundColor = '';
+                el.style.cursor = '';
+                el.title = '';
+            }
+            if (badge) badge.style.display = 'none';
+        }
+
         if (data.potongan_keu) {
             const pk = data.potongan_keu;
             const mapFields = {
@@ -291,9 +309,17 @@ async function onPegawaiChange() {
             };
             for (const [fieldId, val] of Object.entries(mapFields)) {
                 const el = document.getElementById(fieldId);
-                if (el && val !== undefined && val !== null) {
-                    el.value = val;
+                const badge = document.getElementById('badge-' + fieldId);
+                if (el) {
+                    if (val !== undefined && val !== null) {
+                        el.value = val;
+                    }
+                    el.readOnly = true;
+                    el.style.backgroundColor = 'var(--card-bg, #f1f5f9)';
+                    el.style.cursor = 'not-allowed';
+                    el.title = 'Diambil otomatis dari input Bagian Keuangan (tidak dapat diubah oleh SDM)';
                 }
+                if (badge) badge.style.display = 'inline';
             }
         }
 

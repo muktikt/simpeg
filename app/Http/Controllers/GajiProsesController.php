@@ -1263,6 +1263,28 @@ class GajiProsesController extends Controller
         // Ambil nominal lembur resmi dari modul Prestasi SDM (bukan dari input manual), Direksi tidak ada lembur
         $validated['lembur'] = !empty($keluargaCalc['is_direksi']) ? 0 : (int) ($keluargaCalc['lembur'] ?? 0);
 
+        // Kunci komponen potongan yang sudah diinput oleh Bagian Keuangan agar tidak dapat diubah oleh SDM
+        if (!empty($keluargaCalc['potongan_keu'])) {
+            $pk = (array) $keluargaCalc['potongan_keu'];
+            $keuMap = [
+                'potongan_koperasi'    => 'pot_koperasi',
+                'potongan_darmawanita' => 'pot_darmawanita',
+                'potongan_ledeng'      => 'pot_air',
+                'potongan_kas'         => 'pot_kas',
+                'potongan_bjb'         => 'pot_bjb',
+                'potongan_bjbs'        => 'pot_bjbs',
+                'potongan_asuransi'    => 'pot_asuransi',
+                'potongan_btn'         => 'pot_btn',
+                'potongan_bpr'         => 'pot_bpr',
+                'potongan_zakat'       => 'pot_zakat_profesi',
+            ];
+            foreach ($keuMap as $formKey => $dbCol) {
+                if (isset($pk[$dbCol]) && $pk[$dbCol] !== null) {
+                    $validated[$formKey] = (int) $pk[$dbCol];
+                }
+            }
+        }
+
         // Pastikan kategori direksi tersimpan dengan tepat
         if (($pegawai['nik'] ?? '') === '1711001') {
             $validated['kategori'] = 'dirut';

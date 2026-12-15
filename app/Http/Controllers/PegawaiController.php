@@ -334,6 +334,15 @@ class PegawaiController extends Controller
             }
 
             \Illuminate\Support\Facades\DB::table('pegawai')->insert($insertData);
+
+            \Illuminate\Support\Facades\DB::table('riwayat_jabatan')->insert([
+                'pegawai_id' => $newUuid,
+                'jabatan' => $validated['jabatan'],
+                'unit_kerja' => $validated['unit_kerja'],
+                'tmt' => $validated['tgl_masuk'],
+                'no_sk' => '-',
+                'created_at' => now(),
+            ]);
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('DB pegawai insert failed: ' . $e->getMessage());
         }
